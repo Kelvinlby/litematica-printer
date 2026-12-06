@@ -58,6 +58,11 @@ public class WaterLogGuide extends Guide {
         return List.of(new ItemStack(Items.WATER_BUCKET));
     }
 
+    public static boolean needsWater(BlockState current, BlockState desired) {
+        return desired.getOrEmpty(Properties.WATERLOGGED).orElse(false)
+                && current.isOf(desired.getBlock()) && !current.get(Properties.WATERLOGGED);
+    }
+
     private boolean canWaterlog(MinecraftClient client, ClientPlayerEntity player) {
         if (!PrinterConfig.WATERLOGGING.getBooleanValue() || !targetState.getOrEmpty(Properties.WATERLOGGED).orElse(false)
                 || client.world == null || client.world != state.world || SchematicWorldHandler.getSchematicWorld() != state.schematic
@@ -65,7 +70,7 @@ public class WaterLogGuide extends Guide {
                 || !DataManager.getRenderLayerRange().isPositionWithinRange(state.blockPos)
                 || Printer.hasPendingPlacement(state.blockPos)) return false;
         BlockState actual = client.world.getBlockState(state.blockPos);
-        if (!actual.isOf(targetState.getBlock()) || actual.get(Properties.WATERLOGGED)
+        if (!needsWater(actual, targetState)
                 || !(actual.getBlock() instanceof Waterloggable block)) return false;
         // Vanilla falls back to placing a source next to the hit if sneaking or unable to fill it.
         return !player.hasVehicle() && !player.isSneaking() && !player.getLastPlayerInput().sneak()
@@ -78,7 +83,9 @@ public class WaterLogGuide extends Guide {
     @Override
     public boolean canExecute(ClientPlayerEntity player) {
         if (!canWaterlog(MinecraftClient.getInstance(), player) || !playerHasRightItem(player)) return false;
-        if (!useCurrentLook && movingWithoutPlannedTurn(player)) return currentAim(player) != null;
+        if (!useCurrentLook && movingWithoutPlannedTurn(player)) {
+            return checkedAim(player, player.getYaw(), player.getPitch(), false) != null;
+        }
         return (!useCurrentLook && !player.getMainHandStack().isOf(Items.WATER_BUCKET)) || findAim(player) != null;
     }
 
@@ -96,9 +103,17 @@ public class WaterLogGuide extends Guide {
     }
 
     @Nullable
-    private Aim currentAim(ClientPlayerEntity player) {
+    private Aim checkedAim(ClientPlayerEntity player, float yaw, float pitch, boolean useLastSentPosition) {
         double reach = player.getBlockInteractionRange();
-        return raycastAim(player, player.getEyePos(), player.getYaw(), player.getPitch(), reach,
+        Vec3d eye = player.getEyePos();
+        Vec3d serverEye = eye;
+        if (useLastSentPosition) {
+            // Vanilla can omit position from a movement packet for a sub-threshold displacement.
+            var sent = (MixinAccessorClientPlayerEntity) player;
+            serverEye = new Vec3d(sent.printer$getLastSentX(), sent.printer$getLastSentY() + (eye.y - player.getY()),
+                    sent.printer$getLastSentZ());
+        }
+        return raycastAim(player, eye, serverEye, yaw, pitch, reach,
                 Math.min(reach, LitematicaMixinMod.PRINTING_RANGE.getDoubleValue()));
     }
 
@@ -128,10 +143,8 @@ public class WaterLogGuide extends Guide {
             var boxes = state.world.getBlockState(state.blockPos)
                     .getOutlineShape(state.world, state.blockPos, ShapeContext.of(player)).getBoundingBoxes();
             if (player.input.getMovementInput().lengthSquared() == 0.0F) {
-                for (Box box : boxes) {
-                    Aim direct = aimAt(player, eye, box.offset(state.blockPos).getCenter(), reach, limit);
-                    if (direct != null && MovementHandler.canTurnForWater(player, direct.yaw)) return direct;
-                }
+                Aim direct = findDirectAim(player, eye, boxes, reach, limit);
+                if (direct != null && MovementHandler.canTurnForWater(player, direct.yaw)) return direct;
             }
             for (int turn : WATER_TURNS) {
                 float yaw = player.getYaw() + turn;
@@ -150,7 +163,13 @@ public class WaterLogGuide extends Guide {
             return null;
         }
         BlockState actual = state.world.getBlockState(state.blockPos);
-        for (Box local : actual.getOutlineShape(state.world, state.blockPos, ShapeContext.of(player)).getBoundingBoxes()) {
+        return findDirectAim(player, eye, actual.getOutlineShape(state.world, state.blockPos,
+                ShapeContext.of(player)).getBoundingBoxes(), reach, limit);
+    }
+
+    @Nullable
+    private Aim findDirectAim(ClientPlayerEntity player, Vec3d eye, List<Box> boxes, double reach, double limit) {
+        for (Box local : boxes) {
             Box box = local.offset(state.blockPos);
             // Try the middle first, then points inside the corners for partly obstructed shapes.
             Aim center = aimAt(player, eye, box.getCenter(), reach, limit);
@@ -176,12 +195,42 @@ public class WaterLogGuide extends Guide {
 
     @Nullable
     private Aim raycastAim(ClientPlayerEntity player, Vec3d eye, float yaw, float pitch, double reach, double limit) {
-        // Match Item.raycast exactly, including the float angles serialized by PlayerInteractItemC2SPacket.
-        Vec3d end = eye.add(player.getRotationVector(pitch, yaw).multiply(reach));
+        return raycastAim(player, eye, eye, yaw, pitch, reach, limit);
+    }
+
+    @Nullable
+    private Aim raycastAim(ClientPlayerEntity player, Vec3d eye, Vec3d serverEye,
+                           float yaw, float pitch, double reach, double limit) {
+        Vec3d clientLook = player.getRotationVector(pitch, yaw);
+        if (!hitsTarget(player, eye, clientLook, reach, limit)) return null;
+        Vec3d serverLook = serverBucketLook(yaw, pitch);
+        if ((!clientLook.equals(serverLook) || !eye.equals(serverEye))
+                && !hitsTarget(player, serverEye, serverLook, reach, limit)) return null;
+        return new Aim(yaw, pitch);
+    }
+
+    private boolean hitsTarget(ClientPlayerEntity player, Vec3d eye, Vec3d look, double reach, double limit) {
+        Vec3d end = eye.add(look.multiply(reach));
         BlockHitResult hit = state.world.raycast(new RaycastContext(eye, end,
                 RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player));
         return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(state.blockPos)
-                && hit.getPos().squaredDistanceTo(eye) <= limit * limit ? new Aim(yaw, pitch) : null;
+                && hit.getPos().squaredDistanceTo(eye) <= limit * limit
+                && !Printer.hasPendingBlockOnRay(eye, hit.getPos());
+    }
+
+    private static Vec3d serverBucketLook(float yaw, float pitch) {
+        // Folia 1.21.4 wraps the item-use angles, then indexes its sine table with float arithmetic.
+        // The 1.21.11 client indexes with doubles. A one-entry difference can hit the next block.
+        float yawIndex = -MathHelper.wrapDegrees(yaw) * ((float) Math.PI / 180.0F) * 10430.378F;
+        float pitchIndex = MathHelper.wrapDegrees(pitch) * ((float) Math.PI / 180.0F) * 10430.378F;
+        float cosPitch = serverSine(pitchIndex + 16384.0F);
+        return new Vec3d(serverSine(yawIndex) * cosPitch, -serverSine(pitchIndex),
+                serverSine(yawIndex + 16384.0F) * cosPitch);
+    }
+
+    private static float serverSine(float tableIndex) {
+        int index = (int) tableIndex & 65535;
+        return (float) Math.sin(index * (Math.PI * 2.0 / 65536.0));
     }
 
     private final class UseWaterBucket extends Action {
@@ -189,6 +238,9 @@ public class WaterLogGuide extends Guide {
         public boolean send(MinecraftClient client, ClientPlayerEntity player) {
             if (client.player != player || client.interactionManager == null
                     || client.interactionManager.getCurrentGameMode() == GameMode.SPECTATOR || !canWaterlog(client, player)) return false;
+            // A newly confirmed block can intersect the player before a server correction arrives.
+            // From inside it the local bucket ray can start on the opposite side of a wall.
+            if (state.world.getBlockCollisions(player, player.getBoundingBox().contract(1.0E-7)).iterator().hasNext()) return false;
             ItemStack bucket = getRequiredItem(player).stream().findFirst().orElse(ItemStack.EMPTY);
             if (bucket.isEmpty() || !Printer.inventoryManager.select(bucket)
                     || !player.getMainHandStack().isOf(Items.WATER_BUCKET) || !Printer.inventoryManager.canUseSelectedSlot(player)
@@ -196,15 +248,23 @@ public class WaterLogGuide extends Guide {
             // Scaffolding, for example, changes its outline when the previously held item is put away.
             // The player may have moved since planning. Only use the exact ray vanilla is about to send.
             boolean liveLook = useCurrentLook || movingWithoutPlannedTurn(player);
-            Aim aim = liveLook ? currentAim(player) : findAim(player);
+            Aim aim = liveLook ? checkedAim(player, player.getYaw(), player.getPitch(), true) : findAim(player);
+            // The legacy no-rotation path sends the item's angles but no fresh position.
+            if (!liveLook && aim != null && !PrinterConfig.PRINTER_GRIM_ROTATION.getBooleanValue()) {
+                aim = checkedAim(player, aim.yaw, aim.pitch, true);
+            }
             if (aim == null || !Printer.tryAcquirePlacementPacket()) return false;
 
             int slot = player.getInventory().getSelectedSlot();
             ItemStack beforeUse = player.getMainHandStack().copy();
+            var updates = client.world.getPendingUpdateManager();
+            int beforeSequence = updates.getSequence();
             ActionResult result = liveLook ? client.interactionManager.interactItem(player, Hand.MAIN_HAND)
                     : useWithStationaryAim(client, player, aim);
             // Vanilla dispatched a sequenced use even if its local prediction returned PASS.
-            Printer.trackWaterlogging(state.blockPos, targetState, beforeUse, slot);
+            if (updates.getSequence() != beforeSequence) {
+                Printer.trackWaterlogging(state.blockPos, targetState, beforeUse, slot, updates.getSequence());
+            }
             if (!result.isAccepted()) return false;
             Printer.addTimeout(state.blockPos);
             player.swingHand(Hand.MAIN_HAND);

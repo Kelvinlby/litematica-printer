@@ -61,6 +61,22 @@ final class InventorySchedulingChecks {
             f.printer.onGameTick();
             f.printer.flushNativePlacements();
             var clicks = clicks(f);
+            // The native planner may spend its 3 ms slice on the first material. Publish
+            // that actual swap before the following tick can stage the other material.
+            if (clicks.size() == 1) {
+                var click = clicks.getFirst();
+                var inventory = f.player.getInventory();
+                var displaced = inventory.getStack(click.button());
+                inventory.setStack(click.button(), inventory.getStack(click.slot()));
+                inventory.setStack(click.slot(), displaced);
+                var menu = f.player.playerScreenHandler;
+                Printer.inventoryManager.onAuthoritativeInventory(menu.syncId, menu.getRevision() + 1, menu.slots.size());
+                Printer.inventoryManager.onInventoryReadbackBarrier(f.network);
+                f.player.age++;
+                f.printer.onGameTick();
+                f.printer.flushNativePlacements();
+                clicks = clicks(f);
+            }
             if (clicks.size() != 2 || clicks.stream().map(ClickSlotC2SPacket::button).distinct().count() != 2
                     || clicks.stream().noneMatch(click -> click.slot() == 11)
                     || clicks.stream().noneMatch(click -> click.slot() == 12) || !f.network.blockPackets.isEmpty()) {

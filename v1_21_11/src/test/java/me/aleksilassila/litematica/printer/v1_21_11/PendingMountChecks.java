@@ -35,9 +35,132 @@ final class PendingMountChecks {
             delayedUpdates(f);
             ordinaryPlacementReplies(f);
             silentUseOnReplies(f);
+            waterloggingReplies(f);
+            creativeWaterloggingReplies(f);
             companion(f, false);
             companion(f, true);
             pendingRayObstruction(f);
+        }
+    }
+
+    private static void waterloggingReplies(StateInteractionTestFixture f) throws Exception {
+        f.reset();
+        var dry = Blocks.OAK_LEAVES.getDefaultState();
+        var wet = dry.with(Properties.WATERLOGGED, true);
+        var full = new ItemStack(Items.WATER_BUCKET);
+        var empty = new ItemStack(Items.BUCKET);
+        f.player.inventory.main.set(2, full);
+        f.player.inventory.main.set(3, full.copy());
+        Printer.trackWaterlogging(TARGET, wet, full, 2, 21);
+        for (int i = 0; i < 65; i++) f.printer.onGameTick();
+        Printer.confirmNativePlacement(TARGET, dry);
+        Printer.acknowledgeBlockActions(20);
+        require(Printer.hasPendingPlacement(TARGET), "Timeout or a dry publication released the bucket target");
+        require(!Printer.hasPendingPlacement(TARGET.east()) && Printer.pendingSlotCount(3, full) == 0,
+                "One bucket blocked another coordinate or full bucket");
+        Printer.trackWaterlogging(TARGET.east(), wet, full, 3, 22);
+        Printer.confirmNativePlacement(TARGET.east(), wet);
+        require(Printer.hasPendingPlacement(TARGET.east()), "A prematched update released a newer use before its own sequence");
+        Printer.acknowledgeBlockActions(22);
+        require(!Printer.hasPendingPlacement(TARGET.east()) && Printer.hasPendingPlacement(TARGET),
+                "A later cumulative ACK failed to distinguish the wet target from the stale dry one");
+        f.player.inventory.main.set(2, empty);
+        Printer.observeHotbarContent(2, empty);
+        f.player.inventory.main.set(2, full);
+        Printer.reconcileHotbarSlot(2, full);
+        require(Printer.hasPendingPlacement(TARGET), "Spent bucket and stale dry state allowed a second full bucket");
+        Printer.confirmNativePlacement(TARGET, wet.with(Properties.DISTANCE_1_7, 2));
+        require(!Printer.hasPendingPlacement(TARGET), "Authoritative wet leaves with changed distance stayed reserved");
+
+        f.reset();
+        f.player.inventory.main.set(2, full);
+        Printer.trackWaterlogging(TARGET, wet, full, 2, 9);
+        Printer.observeHotbarContent(2, empty);
+        Printer.confirmNativePlacement(TARGET, dry);
+        Printer.acknowledgeBlockActions(9);
+        Printer.acknowledgeBlockActions(10);
+        require(Printer.hasPendingPlacement(TARGET), "Cumulative ACKs promoted an old dry state to a fresh publication");
+        Printer.confirmNativePlacement(TARGET, dry);
+        require(!Printer.hasPendingPlacement(TARGET), "Fresh post-ACK dry target stayed locked after the spent bucket");
+
+        f.reset();
+        var water = Blocks.WATER.getDefaultState();
+        f.world.blocks.put(TARGET.down(), Blocks.STONE.getDefaultState());
+        f.world.blocks.put(TARGET, dry);
+        f.player.inventory.main.set(2, full);
+        Printer.trackWaterlogging(TARGET, wet, full, 2, 4);
+        Printer.confirmNativePlacement(TARGET, water);
+        Printer.observeHotbarContent(2, empty);
+        Printer.acknowledgeBlockActions(4);
+        require(Printer.hasPendingPlacement(TARGET), "An unmatched earlier replacement cleared a still-present dry leaf");
+        Printer.confirmNativePlacement(TARGET, water);
+        require(Printer.hasPendingPlacement(TARGET), "An unapplied replacement allowed a bucket target to be reused");
+        f.world.blocks.put(TARGET, water);
+        Printer.acknowledgeBlockActions(5);
+        require(!Printer.hasPendingPlacement(TARGET), "The confirmed water replacement blocked rebuilding the missing leaf");
+
+        f.reset();
+        f.player.inventory.main.set(2, full);
+        Printer.trackWaterlogging(TARGET, wet, full, 2, 7);
+        Printer.acknowledgeBlockActions(7);
+        Printer.observeHotbarContent(2, full);
+        require(Printer.hasPendingPlacement(TARGET), "ACK and an arbitrary full snapshot allowed a second bucket");
+        Printer.reconcileHotbarSlot(2, full);
+        require(!Printer.hasPendingPlacement(TARGET), "Folia's acknowledged rejection and ordered unspent bucket blocked retry");
+
+        Printer.trackWaterlogging(TARGET, wet, full, 2, 8);
+        Printer.observeHotbarContent(2, full);
+        require(Printer.hasPendingPlacement(TARGET), "An arbitrary full inventory released a use with no ACK");
+        Printer.reconcileHotbarSlot(2, full);
+        require(!Printer.hasPendingPlacement(TARGET), "An ordered full unspent bucket failed to recover the isolated dropped use");
+    }
+
+    private static void creativeWaterloggingReplies(StateInteractionTestFixture f) throws Exception {
+        f.reset();
+        var abilities = f.player.getAbilities();
+        var wet = Blocks.OAK_LEAVES.getDefaultState().with(Properties.WATERLOGGED, true);
+        var full = new ItemStack(Items.WATER_BUCKET);
+        try {
+            abilities.creativeMode = true;
+            Printer.trackWaterlogging(TARGET, wet, full, 2, 11);
+            Printer.acknowledgeBlockActions(11);
+            for (int i = 0; i < 14; i++) f.printer.onGameTick();
+            require(Printer.hasPendingPlacement(TARGET), "ACK alone allowed an immediate duplicate creative bucket");
+            f.printer.onGameTick();
+            require(!Printer.hasPendingPlacement(TARGET), "Creative empty-use rejection blocked retry after the wait");
+
+            Printer.trackWaterlogging(TARGET, wet, full, 2, 12);
+            for (int i = 0; i < 60; i++) f.printer.onGameTick();
+            require(Printer.hasPendingPlacement(TARGET), "Creative timeout replayed a request before it was handled");
+            abilities.creativeMode = false;
+            Printer.acknowledgeBlockActions(12);
+            f.printer.onGameTick();
+            require(Printer.hasPendingPlacement(TARGET), "Switching to survival retried an uncertain creative use with a paid bucket");
+            Printer.confirmNativePlacement(TARGET, wet);
+            require(!Printer.hasPendingPlacement(TARGET), "Authoritative block after switching modes left a reservation");
+
+            abilities.creativeMode = true;
+            Printer.trackWaterlogging(TARGET, wet, full, 2, 20);
+            // The delayed fence obtained for sequence 12 cannot cover a use sent after that request.
+            var earlier = (ClientStatusC2SPacket) f.network.packets.getLast();
+            Printer.onPlacementFence(earlier);
+            for (int i = 0; i < 16; i++) f.printer.onGameTick();
+            require(Printer.hasPendingPlacement(TARGET), "A previous fence released the silent creative use");
+            var covered = (ClientStatusC2SPacket) f.network.packets.getLast();
+            require(covered != earlier, "No ordered query was sent after the silent bucket");
+            Printer.onPlacementFence(covered);
+            f.printer.onGameTick();
+            require(!Printer.hasPendingPlacement(TARGET), "Creative use without an ACK stayed stuck after its ordered query");
+
+            abilities.creativeMode = false;
+            Printer.trackWaterlogging(TARGET, wet, full, 2, 13);
+            abilities.creativeMode = true;
+            Printer.acknowledgeBlockActions(13);
+            for (int i = 0; i < 60; i++) f.printer.onGameTick();
+            require(Printer.hasPendingPlacement(TARGET), "Switching mode gave a survival bucket the creative retry rule");
+            Printer.confirmNativePlacement(TARGET, wet);
+        } finally {
+            abilities.creativeMode = false;
         }
     }
 

@@ -406,7 +406,10 @@ public final class NativePlacementSolver {
         // server, where a preceding packet may already have added another support.
         Direction mountFace = targetState.isReplaceable() ? NativeAttachment.preferredFace(desired) : null;
         if (mountFace != null) addSupport(result, target, eye, mountFace.getOpposite(), reach);
-        if (allowAir && targetState.isReplaceable()) {
+        // The leaf must exist before the bucket can fill it. Prefer a real support when
+        // available so a rejected click on empty space cannot starve this second stage.
+        boolean wetLeaves = desired.getBlock() instanceof LeavesBlock && desired.get(Properties.WATERLOGGED);
+        if (allowAir && targetState.isReplaceable() && !wetLeaves) {
             for (Direction face : Direction.values()) addFace(result, target, eye, target, face, true, reach);
         } else if ((allowSupports || canCompleteSlab(targetState, desired)) && targetState.getBlock() instanceof SlabBlock
                 && targetState.get(SlabBlock.TYPE) != SlabType.DOUBLE) {
@@ -414,10 +417,13 @@ public final class NativePlacementSolver {
             // Let the real context validate each same-position merge.
             for (Direction face : Direction.values()) addFace(result, target, eye, target, face, false, reach);
         }
-        if (allowSupports) {
+        if (allowSupports || wetLeaves) {
             for (Direction side : Direction.values()) {
                 if (side.getOpposite() != mountFace) addSupport(result, target, eye, side, reach);
             }
+        }
+        if (wetLeaves && allowAir && targetState.isReplaceable()) {
+            for (Direction face : Direction.values()) addFace(result, target, eye, target, face, true, reach);
         }
         return result;
     }

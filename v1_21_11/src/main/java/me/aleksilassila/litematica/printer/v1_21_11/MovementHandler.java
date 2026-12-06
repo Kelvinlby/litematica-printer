@@ -91,7 +91,15 @@ public class MovementHandler {
     }
 
     public static boolean canTurnForWater(ClientPlayerEntity player, float yaw) {
-        if (!(player.input instanceof KeyboardInput) || !supportsRotation(player) || hasRotation()) return false;
+        if (!(player.input instanceof KeyboardInput) || hasRotation()) return false;
+        if (!supportsRotation(player)) {
+            // A player standing in shallow water or hovering in creative has no input to redirect.
+            boolean still = player.isOnGround() ? player.getVelocity().horizontalLengthSquared() <= 1.0E-10
+                    : player.getAbilities().flying && player.getVelocity().lengthSquared() <= 1.0E-10;
+            if (!still || player.hasVehicle() || !player.isAlive() || player.isSleeping()
+                    || player.isGliding() || player.isSwimming() || player.input.playerInput.jump()
+                    || player.input.playerInput.sneak() || player.input.getMovementInput().lengthSquared() != 0) return false;
+        }
         MovementPlan plan = movementPlan(player, player.input.playerInput, yaw, false);
         return plan != null && !(plan.stopSprinting() && (player.isSprinting() || player.input.playerInput.sprint()));
     }
