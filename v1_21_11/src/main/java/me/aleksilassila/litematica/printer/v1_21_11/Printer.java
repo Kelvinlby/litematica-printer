@@ -18,6 +18,8 @@ import me.aleksilassila.litematica.printer.v1_21_11.actions.PrepareLook;
 import me.aleksilassila.litematica.printer.v1_21_11.actions.NativePlacementAction;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.network.packet.c2s.play.ClientStatusC2SPacket;
 import net.minecraft.block.AbstractRailBlock;
 import net.minecraft.block.BedBlock;
 import net.minecraft.block.DoorBlock;
@@ -76,8 +78,10 @@ public class Printer {
     // One BlockItem click may publish several cells. Each cell's world update arrives independently.
     private static final Map<BlockPos, BlockChange> pendingBlockChanges = new HashMap<>();
     private static int acknowledgedSequence = -1;
+    private static ClientStatusC2SPacket placementFence;
+    private static int placementFenceSequence;
     private static final Map<Integer, SlotStock> pendingStock = new HashMap<>();
-    private static Object predictionWorld;
+    private static ClientWorld predictionWorld;
     private static final PlacementRateLimiter placementRate = new PlacementRateLimiter();
     int delayCounter = 0;
     @Nullable
@@ -88,6 +92,7 @@ public class Printer {
         pendingPlacements.clear();
         pendingBlockChanges.clear();
         acknowledgedSequence = -1;
+        placementFence = null;
         resetStock();
         blockPosTimeout.clear();
         placementRate.reset();
@@ -619,13 +624,15 @@ public class Printer {
             var entry = client.getNetworkHandler().getPlayerListEntry(client.player.getUuid());
             if (entry != null) latency = entry.getLatency();
         }
-        // ACK only acknowledges processing, not success. Wait for block state
-        // packets, with a bounded retry if no authoritative state arrives.
+        // The timer requests inventory reconciliation. A missing reply must not turn a
+        // second click on the same position into a click on an already placed block.
         int waitTicks = MathHelper.clamp((latency * 2 + 750) / 50, 15, 60);
         PendingPlacement pending = new PendingPlacement(desired, stack.copyWithCount(1), sequence, waitTicks);
         pendingPlacements.put(pos.toImmutable(), pending);
         if (sequence >= 0 && stack.getItem() instanceof BlockItem) {
-            pendingBlockChanges.put(pos.toImmutable(), new BlockChange(desired, sequence, waitTicks, false));
+            BlockChange primary = new BlockChange(desired, sequence, waitTicks, false);
+            primary.initialPlacement = client.world.getBlockState(pos).isReplaceable();
+            pendingBlockChanges.put(pos.toImmutable(), primary);
             if (desired.getBlock() instanceof BedBlock && desired.get(BedBlock.PART) == BedPart.FOOT) {
                 pendingBlockChanges.put(pos.offset(desired.get(BedBlock.FACING)),
                         new BlockChange(desired.with(BedBlock.PART, BedPart.HEAD), sequence, waitTicks, true));
@@ -654,7 +661,7 @@ public class Printer {
     public static boolean hasPendingPlacement(BlockPos pos) {
         BlockChange change = pendingBlockChanges.get(pos);
         return pendingPlacements.containsKey(pos)
-                || (change != null && change.companion && !change.matched && change.ticks > 0);
+                || (change != null && (!change.companion || (!change.matched && change.ticks > 0)));
     }
 
     private static boolean mayChange(BlockPos pos) {
@@ -687,7 +694,36 @@ public class Printer {
 
     public static void acknowledgeBlockActions(int sequence) {
         acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
-        pendingBlockChanges.values().removeIf(change -> change.sequence <= acknowledgedSequence && (change.matched || change.ticks <= 0));
+        pendingBlockChanges.values().removeIf(change -> change.sequence <= acknowledgedSequence
+                && (change.matched || (change.companion && change.ticks <= 0)));
+    }
+
+    public static boolean tracksPlacementWorld(ClientWorld world) {
+        return world != null && world == predictionWorld && world == MinecraftClient.getInstance().world;
+    }
+
+    /** Only an applied full chunk packet can republish a whole chunk (including its air). */
+    public static void confirmPlacementChunk(int chunkX, int chunkZ, BlockView chunk) {
+        if (pendingBlockChanges.isEmpty()) return;
+        for (BlockPos pos : List.copyOf(pendingBlockChanges.keySet())) {
+            if ((pos.getX() >> 4) == chunkX && (pos.getZ() >> 4) == chunkZ) {
+                confirmNativePlacement(pos, chunk.getBlockState(pos));
+            }
+        }
+    }
+
+    static void onPlacementFence(ClientStatusC2SPacket reply) {
+        if (reply != placementFence || !tracksPlacementWorld(predictionWorld)) return;
+        placementFence = null;
+        // Folia handles REQUEST_STATS on the player's region thread. This request
+        // was sent after the UseOn ACK. Reconcile only cells that actually received
+        // a server state. The statistics reply alone says nothing about a block.
+        for (var pos : List.copyOf(pendingBlockChanges.keySet())) {
+            BlockChange change = pendingBlockChanges.get(pos);
+            if (!change.companion && change.sequence <= placementFenceSequence && change.published != null) {
+                confirmNativePlacement(pos, change.published);
+            }
+        }
     }
 
     private static final class BlockChange {
@@ -696,6 +732,8 @@ public class Printer {
         final boolean companion;
         int ticks;
         boolean matched;
+        boolean initialPlacement;
+        @Nullable BlockState published;
 
         BlockChange(@Nullable BlockState predicted, int sequence, int ticks, boolean companion) {
             this.predicted = predicted;
@@ -748,8 +786,11 @@ public class Printer {
     public static void confirmNativePlacement(BlockPos pos, BlockState actual) {
         BlockChange change = pendingBlockChanges.get(pos);
         if (change != null) {
+            change.published = actual;
+            change.matched = actual.equals(change.predicted)
+                    || (change.initialPlacement && NativePlacementSolver.statesMatch(change.predicted, actual));
             if (change.sequence <= acknowledgedSequence) pendingBlockChanges.remove(pos);
-            else change.matched = actual.equals(change.predicted);
+            else if (!change.companion && !change.matched) return;
         }
         PendingPlacement pending = pendingPlacements.get(pos);
         if (pending != null && pending.stack.isEmpty() && actual.isOf(pending.desired.getBlock())) {
@@ -781,17 +822,25 @@ public class Printer {
             pendingPlacements.clear();
             pendingBlockChanges.clear();
             acknowledgedSequence = -1;
+            placementFence = null;
             resetStock();
             blockPosTimeout.clear();
             placementRate.reset();
             inventoryManager.onPrinterContextChanged();
             predictionWorld = client.world;
         }
-        pendingPlacements.entrySet().removeIf(entry -> --entry.getValue().ticks <= 0);
+        pendingPlacements.entrySet().removeIf(entry -> !pendingBlockChanges.containsKey(entry.getKey()) && --entry.getValue().ticks <= 0);
         pendingBlockChanges.values().removeIf(change -> {
             if (change.ticks > 0) change.ticks--;
-            return change.ticks == 0 && change.sequence <= acknowledgedSequence;
+            return change.companion && change.ticks == 0 && change.sequence <= acknowledgedSequence;
         });
+        if (placementFence == null && client.getNetworkHandler() != null && pendingBlockChanges.values().stream()
+                .anyMatch(change -> !change.companion && change.sequence <= acknowledgedSequence
+                        && change.published != null)) {
+            placementFenceSequence = acknowledgedSequence;
+            placementFence = InventoryFenceOrder.get(client.getNetworkHandler()).expectPlacement();
+            client.getNetworkHandler().sendPacket(placementFence);
+        }
         if (client.player != null) {
             for (var entry : pendingStock.entrySet()) {
                 if (entry.getValue().uses.stream().anyMatch(use -> client.player.age - use.stockCheckTick >= 0)) {

@@ -10,6 +10,7 @@ import net.minecraft.block.enums.BedPart;
 import net.minecraft.block.enums.DoubleBlockHalf;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.network.packet.c2s.play.ClientStatusC2SPacket;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
@@ -32,6 +33,7 @@ final class PendingMountChecks {
                 existingSupport(f, anchor, true);
             }
             delayedUpdates(f);
+            ordinaryPlacementReplies(f);
             companion(f, false);
             companion(f, true);
             pendingRayObstruction(f);
@@ -85,9 +87,65 @@ final class PendingMountChecks {
         for (int tick = 0; tick < 16; tick++) f.printer.onGameTick();
         require(Printer.dependsOnPendingBlock(TARGET, WALL, signs, realHit), "Retry timer was mistaken for server processing");
         Printer.acknowledgeBlockActions(7);
-        require(!Printer.dependsOnPendingBlock(TARGET, WALL, signs, realHit), "Processed expired anchor kept blocking retry");
+        require(Printer.dependsOnPendingBlock(TARGET, WALL, signs, realHit), "An ACK supplied no state for the anchor");
+        Printer.confirmNativePlacement(TARGET.west(), stone);
+        require(!Printer.dependsOnPendingBlock(TARGET, WALL, signs, realHit), "Acknowledged and published anchor stayed pending");
         Printer.trackPlacement(TARGET.up(), stone, stones, 8);
         require(!Printer.dependsOnPendingBlock(TARGET, WALL, signs, airHit), "Overhead block delayed a floor-or-wall sign");
+    }
+
+    private static void ordinaryPlacementReplies(StateInteractionTestFixture f) throws Exception {
+        f.reset();
+        var hopper = Blocks.HOPPER.getDefaultState();
+        var stack = new ItemStack(Items.HOPPER, 64);
+        var air = Blocks.AIR.getDefaultState();
+        Printer.trackPlacement(TARGET, hopper, stack, 1);
+        for (int i = 0; i < 65; i++) f.printer.onGameTick();
+        require(Printer.hasPendingPlacement(TARGET) && !Printer.hasPendingPlacement(TARGET.east()),
+                "Expiry must guard the original coordinate and allow independent work");
+        Printer.acknowledgeBlockActions(1);
+        f.printer.onGameTick();
+        require(Printer.hasPendingPlacement(TARGET), "ACK and a timeout are not a block state");
+        Printer.confirmPlacementChunk(1, 0, f.world);
+        require(Printer.hasPendingPlacement(TARGET), "Another chunk confirmed the target");
+        Printer.confirmPlacementChunk(0, 0, f.world);
+        require(!Printer.hasPendingPlacement(TARGET), "An actual full chunk did not confirm an empty target");
+
+        Printer.trackPlacement(TARGET, hopper, stack, 2);
+        Printer.confirmNativePlacement(TARGET, air);
+        for (int i = 0; i < 65; i++) f.printer.onGameTick();
+        require(Printer.hasPendingPlacement(TARGET), "A stale pre-ACK air update allowed a duplicate UseOn");
+        var order = InventoryFenceOrder.get(f.network);
+        var unrelated = order.expect();
+        f.network.sendPacket(unrelated);
+        Printer.acknowledgeBlockActions(2);
+        f.printer.onGameTick();
+        require(f.network.packets.getLast() instanceof ClientStatusC2SPacket
+                && f.network.packets.getLast() != unrelated, "Uncertain rejection did not schedule its own fence");
+        Printer.inventoryManager.onInventoryReadbackBarrier(f.network);
+        require(Printer.hasPendingPlacement(TARGET), "The inventory fence released the placement fence");
+        Printer.inventoryManager.onInventoryReadbackBarrier(f.network);
+        require(!Printer.hasPendingPlacement(TARGET), "Server-published rejection did not permit replanning");
+
+        Printer.trackPlacement(TARGET, hopper, stack, 3);
+        Printer.confirmNativePlacement(TARGET, hopper);
+        require(Printer.hasPendingPlacement(TARGET), "An earlier matching update forgot an unprocessed use");
+        Printer.acknowledgeBlockActions(3);
+        require(!Printer.hasPendingPlacement(TARGET), "Matching state before ACK stayed pending");
+        Printer.trackPlacement(TARGET, hopper, stack, 4);
+        Printer.acknowledgeBlockActions(4);
+        Printer.confirmNativePlacement(TARGET, hopper);
+        require(!Printer.hasPendingPlacement(TARGET), "Matching state after ACK stayed pending");
+
+        Printer.trackPlacement(TARGET, hopper, stack, 5);
+        Printer.confirmNativePlacement(TARGET, air);
+        Printer.acknowledgeBlockActions(5);
+        for (int i = 0; i < 16; i++) f.printer.onGameTick();
+        var oldFence = (ClientStatusC2SPacket) f.network.packets.getLast();
+        f.reset();
+        Printer.trackPlacement(TARGET, hopper, stack, 1);
+        Printer.onPlacementFence(oldFence);
+        require(Printer.hasPendingPlacement(TARGET), "Prior session fence released a new placement");
     }
 
     private static void companion(StateInteractionTestFixture f, boolean bed) throws Exception {

@@ -35,10 +35,10 @@ function Resolve-CachedJar([string]$Group, [string]$Artifact, [string]$Version) 
 function Resolve-VerifiedInput([string]$Path, [string]$ExpectedSha256, [string]$ExpectedSha512) {
     $resolved = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
     if ((Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash -ine $ExpectedSha256) {
-        throw "SHA256 mismatch: $resolved. Use the exact official artifact listed in libs/README.md."
+        throw "SHA256 mismatch: $resolved. Use the exact official artifact pinned in build.gradle.kts."
     }
     if ((Get-FileHash -LiteralPath $resolved -Algorithm SHA512).Hash -ine $ExpectedSha512) {
-        throw "SHA512 mismatch: $resolved. Use the exact official artifact listed in libs/README.md."
+        throw "SHA512 mismatch: $resolved. Use the exact official artifact pinned in build.gradle.kts."
     }
     return $resolved
 }

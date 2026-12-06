@@ -10,6 +10,8 @@ import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.ChunkDataS2CPacket;
+import net.minecraft.world.chunk.ChunkStatus;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerActionResponseS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
@@ -77,17 +79,31 @@ public class NativePlacementNetworkMixin implements InventoryFenceOrder.Access {
 
     @Inject(method = "onBlockUpdate", at = @At("TAIL"))
     private void printer$blockUpdate(BlockUpdateS2CPacket packet, CallbackInfo ci) {
-        Printer.confirmNativePlacement(packet.getPos(), packet.getState());
+        if (printer$tracksPlacementWorld()) Printer.confirmNativePlacement(packet.getPos(), packet.getState());
+    }
+
+    @Unique
+    private boolean printer$tracksPlacementWorld() {
+        var network = (ClientPlayNetworkHandler) (Object) this;
+        return MinecraftClient.getInstance().getNetworkHandler() == network && Printer.tracksPlacementWorld(network.getWorld());
     }
 
     @Inject(method = "onPlayerActionResponse", at = @At("TAIL"))
     private void printer$acknowledgeBlockActions(PlayerActionResponseS2CPacket packet, CallbackInfo ci) {
-        if (MinecraftClient.getInstance().getNetworkHandler() == (Object) this) Printer.acknowledgeBlockActions(packet.sequence());
+        if (printer$tracksPlacementWorld()) Printer.acknowledgeBlockActions(packet.sequence());
     }
 
     @Inject(method = "onChunkDeltaUpdate", at = @At("TAIL"))
     private void printer$chunkDelta(ChunkDeltaUpdateS2CPacket packet, CallbackInfo ci) {
-        packet.visitUpdates(Printer::confirmNativePlacement);
+        if (printer$tracksPlacementWorld()) packet.visitUpdates(Printer::confirmNativePlacement);
+    }
+
+    @Inject(method = "onChunkData", at = @At("TAIL"))
+    private void printer$fullChunk(ChunkDataS2CPacket packet, CallbackInfo ci) {
+        if (!printer$tracksPlacementWorld()) return;
+        var world = ((ClientPlayNetworkHandler) (Object) this).getWorld();
+        var chunk = world.getChunkManager().getChunk(packet.getChunkX(), packet.getChunkZ(), ChunkStatus.FULL, false);
+        if (chunk != null) Printer.confirmPlacementChunk(packet.getChunkX(), packet.getChunkZ(), chunk);
     }
 
     @Inject(method = "onPlayerPositionLook", at = @At("TAIL"))

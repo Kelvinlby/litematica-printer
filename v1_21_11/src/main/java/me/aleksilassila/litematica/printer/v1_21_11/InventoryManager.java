@@ -229,6 +229,7 @@ public class InventoryManager {
         // Always consume the reply, even when no printer session is running. Vanilla replies to
         // REQUEST_STATS in order on the same server thread that applies and publishes clicks.
         ClientStatusC2SPacket fence = InventoryFenceOrder.get(network).received();
+        if (fence != null && mc.getNetworkHandler() == network) Printer.onPlacementFence(fence);
         if (fence == null || pendingSwap == null || pendingSwap.fence != fence || mc.getNetworkHandler() != network) return;
         if (mc.player != null) ensureInventoryOwner(mc.player);
         PendingSwap swap = pendingSwap;

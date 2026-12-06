@@ -11,6 +11,7 @@
     "ButtonListenerMixin",
     "ConfigsMixin",
     "GuiConfigsMixin",
+    "InputAccessor",
     "InputHandlerMixin",
     "InventoryFenceConnectionMixin",
     "MixinAccessorClientPlayerEntity",

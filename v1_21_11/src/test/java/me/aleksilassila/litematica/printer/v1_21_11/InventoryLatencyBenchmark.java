@@ -542,6 +542,7 @@ final class InventoryLatencyBenchmark {
             }
             sendBlock(clicked);
             sendBlock(clicked.offset(hit.getSide()));
+            downlink.enqueue(tick, () -> Printer.acknowledgeBlockActions(packet.getSequence()));
         }
 
         private void sendBlock(BlockPos pos) {

@@ -1,25 +1,34 @@
-.gradle
-.settings
-bin/
+# Track only build inputs, native source, tests and CI.
+*
+!*/
+!/.gitattributes
+!/.gitignore
+!/.github/workflows/build.yml
+!/LICENSE.md
+!/build.gradle.kts
+!/gradle.properties
+!/gradlew
+!/gradlew.bat
+!/settings.gradle
+!/gradle/wrapper/gradle-wrapper.jar
+!/gradle/wrapper/gradle-wrapper.properties
+!/v1_21_11/build.gradle.kts
+!/v1_21_11/gradle.properties
+!/v1_21_11/src/main/java/**/*.java
+!/v1_21_11/src/test/java/**/*.java
+!/v1_21_11/src/main/resources/**/*.json
+!/v1_21_11/src/main/resources/**/*.png
+!/v1_21_11/src/main/resources/**/*.accesswidener
+!/v1_21_11/tools/*.java
+!/v1_21_11/tools/*.ps1
+
+# Avoid walking generated directories.
+.gradle/
 build/
-eclipse/
-logs/
-.classpath
-.project
-build.number
 run/
-.idea/
-.DS_Store
-
-# Local dependency inputs and generated development jars.
-v1_21_11/libs/named/*.jar
-v1_21_11/libs/original/*.jar
-
-# Local release bundles, source snapshots and preparation logs.
 dist/
 .local/
-.env
-.env.*
-!.env.example
+.idea/
+logs/
+node_modules/
 __pycache__/
-*.py[cod]

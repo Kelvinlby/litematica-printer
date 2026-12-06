@@ -21,7 +21,6 @@ gradlew text eol=lf
 gradle/wrapper/gradle-wrapper.properties text eol=lf
 COPYING.txt text eol=lf
 COPYING.LESSER.txt text eol=lf
-README.md text eol=lf
 
 # Binary files must retain their original bytes.
 *.dat binary

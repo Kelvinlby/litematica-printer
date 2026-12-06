@@ -15,9 +15,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPlayerEntity.class)
 public class MixinClientPlayerEntity {
+    @Inject(method = "tick", at = @At("RETURN"))
+    private void printer$finishWaterTurn(CallbackInfo ci) {
+        MovementHandler.finishWaterTurn((ClientPlayerEntity) (Object) this);
+    }
+
     @Inject(method = "tickMovementInput", at = @At("HEAD"))
     private void printer$validateMovementInput(CallbackInfo ci) {
-        MovementHandler.validateMovementInput((ClientPlayerEntity) (Object) this);
+        ClientPlayerEntity player = (ClientPlayerEntity) (Object) this;
+        MovementHandler.validateMovementInput(player);
+        MovementHandler.applyWaterTurn(player);
     }
 
     @ModifyExpressionValue(method = "tick", at = @At(value = "FIELD",

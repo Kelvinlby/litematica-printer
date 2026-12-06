@@ -71,7 +71,7 @@ abstract class PrepareNativeDependencies : DefaultTask() {
     private fun verify(file: File, index: Int) {
         check(hash(file, "SHA-256") == releaseSha256.get()[index]
             && hash(file, "SHA-512") == releaseSha512.get()[index]) {
-            "Unexpected dependency hash: ${file.name}. Use the exact release in libs/README.md."
+            "Unexpected dependency hash: ${file.name}. Use the pinned release in build.gradle.kts."
         }
     }
 
@@ -234,7 +234,8 @@ val generateNativeSourceManifest by tasks.registering(GenerateNativeSourceManife
     group = "build"
     description = "Record source/build input hashes in both native release artifacts."
     sourceRoot.set(rootProject.layout.projectDirectory)
-    sourceInputs.from(fileTree("src/main"), fileTree("src/test"), fileTree("tools"))
+    sourceInputs.from(fileTree("src/main"), fileTree("src/test"))
+    sourceInputs.from(fileTree("tools").matching { include("*.java", "*.ps1") })
     sourceInputs.from(file("build.gradle.kts"), file("gradle.properties"))
     sourceInputs.from(listOf(
         "build.gradle.kts", "settings.gradle", "gradle.properties", "gradlew", "gradlew.bat",
