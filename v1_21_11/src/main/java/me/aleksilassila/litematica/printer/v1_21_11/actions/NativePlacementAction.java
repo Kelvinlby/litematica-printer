@@ -58,7 +58,7 @@ public final class NativePlacementAction extends Action {
         if (swap) swapHands(client);
         try {
             client.interactionManager.sendSequencedPacket(client.world, sequence -> {
-                Printer.trackPlacement(target, checked.predicted(), stack, sequence);
+                Printer.trackNativeUseOn(target, checked.predicted(), stack, sequence, checked.hit());
                 return new PlayerInteractBlockC2SPacket(hand, checked.hit(), sequence);
             });
         } finally {

@@ -45,7 +45,7 @@ public class AirPlaceAction extends InteractAction {
         if (swap) swapHands(client);
         try {
             client.interactionManager.sendSequencedPacket(client.world, sequence -> {
-                Printer.trackPlacement(target, predicted, held, sequence);
+                Printer.trackNativeUseOn(target, predicted, held, sequence, wire);
                 return new PlayerInteractBlockC2SPacket(hand, wire, sequence);
             });
         } finally {

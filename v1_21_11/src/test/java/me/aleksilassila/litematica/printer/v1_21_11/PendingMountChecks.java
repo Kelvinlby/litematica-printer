@@ -34,6 +34,7 @@ final class PendingMountChecks {
             }
             delayedUpdates(f);
             ordinaryPlacementReplies(f);
+            silentUseOnReplies(f);
             companion(f, false);
             companion(f, true);
             pendingRayObstruction(f);
@@ -146,6 +147,70 @@ final class PendingMountChecks {
         Printer.trackPlacement(TARGET, hopper, stack, 1);
         Printer.onPlacementFence(oldFence);
         require(Printer.hasPendingPlacement(TARGET), "Prior session fence released a new placement");
+    }
+
+    private static void silentUseOnReplies(StateInteractionTestFixture f) throws Exception {
+        f.reset();
+        var stone = Blocks.STONE.getDefaultState();
+        var stack = new ItemStack(Items.STONE, 64);
+        f.fill(stack);
+        // Both explicitly updated wire cells are eligible, including a face across a chunk boundary.
+        var across = new BlockPos(16, TARGET.getY(), TARGET.getZ());
+        var indirect = TARGET.south();
+        var later = TARGET.east();
+        Printer.trackNativeUseOn(TARGET, stone, stack, 10, hit(TARGET, Direction.DOWN));
+        Printer.trackNativeUseOn(across, stone, stack, 11, hit(across.west(), Direction.EAST));
+        Printer.trackNativeUseOn(indirect, stone, stack, 12, hit(indirect.up(2), Direction.DOWN));
+        for (int i = 0; i < 14; i++) f.printer.onGameTick();
+        require(f.network.packets.stream().noneMatch(ClientStatusC2SPacket.class::isInstance),
+                "A missing block update triggered a probe before the normal retry interval");
+        f.printer.onGameTick();
+        var fence = (ClientStatusC2SPacket) f.network.packets.getLast();
+        Printer.trackNativeUseOn(later, stone, stack, 13, hit(later, Direction.UP));
+        for (int i = 0; i < 60; i++) f.printer.onGameTick();
+        require(f.network.packets.stream().filter(ClientStatusC2SPacket.class::isInstance).count() == 1
+                        && Printer.hasPendingPlacement(TARGET) && Printer.hasPendingPlacement(across),
+                "A delayed downlink released a coordinate or sent another probe");
+        Printer.onPlacementFence(fence);
+        require(!Printer.hasPendingPlacement(TARGET) && !Printer.hasPendingPlacement(across)
+                        && Printer.hasPendingPlacement(indirect) && Printer.hasPendingPlacement(later),
+                "Silent final uses without any ACK must release only direct attempts predating their probe");
+        require(Printer.pendingSlotCount(0, stack) == 4, "Silent rejection fabricated stock or a block publication");
+
+        // A newer cumulative ACK can acknowledge a whole burst without publishing any of its cells.
+        Printer.acknowledgeBlockActions(15);
+        f.printer.onGameTick();
+        var laterFence = (ClientStatusC2SPacket) f.network.packets.getLast();
+        require(laterFence != fence && Printer.hasPendingPlacement(later), "Cumulative ACK bypassed the ordered probe");
+        Printer.onPlacementFence(fence);
+        require(Printer.hasPendingPlacement(later), "Duplicate reply confirmed a later attempt");
+        Printer.onPlacementFence(laterFence);
+        require(!Printer.hasPendingPlacement(later) && Printer.hasPendingPlacement(indirect),
+                "Cumulative ACK left the covered cell stuck or released an indirect target");
+
+        f.reset();
+        Printer.trackNativeUseOn(TARGET, stone, stack, 1, hit(TARGET, Direction.UP));
+        for (int i = 0; i < 16; i++) f.printer.onGameTick();
+        var delayed = (ClientStatusC2SPacket) f.network.packets.getLast();
+        // Accepted use: the delayed FIFO publishes the block before the newer statistics reply.
+        f.world.blocks.put(TARGET, stone);
+        Printer.confirmNativePlacement(TARGET, stone);
+        Printer.onPlacementFence(delayed);
+        require(!Printer.hasPendingPlacement(TARGET) && f.world.getBlockState(TARGET).equals(stone),
+                "A delayed successful placement was reclassified or its published block changed");
+        Printer.trackNativeUseOn(later, stone, stack, 2, hit(later, Direction.UP));
+        Printer.acknowledgeBlockActions(2);
+        Printer.confirmNativePlacement(later, stone);
+        int packets = f.network.packets.size();
+        for (int i = 0; i < 65; i++) f.printer.onGameTick();
+        require(f.network.packets.size() == packets, "Normally acknowledged success sent a recovery probe");
+        Printer.trackNativeUseOn(TARGET, stone, stack, 3, hit(TARGET, Direction.UP));
+        for (int i = 0; i < 16; i++) f.printer.onGameTick();
+        var previousWorld = (ClientStatusC2SPacket) f.network.packets.getLast();
+        f.reset();
+        Printer.trackNativeUseOn(TARGET, stone, stack, 1, hit(TARGET, Direction.UP));
+        Printer.onPlacementFence(previousWorld);
+        require(Printer.hasPendingPlacement(TARGET), "An old world's reply released a reused sequence");
     }
 
     private static void companion(StateInteractionTestFixture f, boolean bed) throws Exception {

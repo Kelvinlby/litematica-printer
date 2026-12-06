@@ -79,7 +79,6 @@ public class Printer {
     private static final Map<BlockPos, BlockChange> pendingBlockChanges = new HashMap<>();
     private static int acknowledgedSequence = -1;
     private static ClientStatusC2SPacket placementFence;
-    private static int placementFenceSequence;
     private static final Map<Integer, SlotStock> pendingStock = new HashMap<>();
     private static ClientWorld predictionWorld;
     private static final PlacementRateLimiter placementRate = new PlacementRateLimiter();
@@ -618,15 +617,22 @@ public class Printer {
 
     /** Track an attempt without inserting an unconfirmed block into the world. */
     public static void trackPlacement(BlockPos pos, BlockState desired, ItemStack stack, int sequence) {
-        trackPlacement(pos, desired, stack, sequence, -1);
+        trackPlacement(pos, desired, stack, sequence, -1, false);
+    }
+
+    public static void trackNativeUseOn(BlockPos pos, BlockState desired, ItemStack stack, int sequence, BlockHitResult wire) {
+        BlockPos clicked = wire.getBlockPos();
+        boolean direct = pos.equals(clicked) || pos.equals(clicked.offset(wire.getSide()));
+        trackPlacement(pos, desired, stack, sequence, -1, direct);
     }
 
     public static void trackWaterlogging(BlockPos pos, BlockState desired, ItemStack beforeUse, int slot) {
         // Vanilla can already have exchanged this bucket locally when interactItem returns.
-        trackPlacement(pos, desired, beforeUse, -1, slot);
+        trackPlacement(pos, desired, beforeUse, -1, slot, false);
     }
 
-    private static void trackPlacement(BlockPos pos, BlockState desired, ItemStack stack, int sequence, int bucketSlot) {
+    private static void trackPlacement(BlockPos pos, BlockState desired, ItemStack stack, int sequence, int bucketSlot,
+                                       boolean directUseOn) {
         MinecraftClient client = MinecraftClient.getInstance();
         int latency = 0;
         if (client.getNetworkHandler() != null && client.player != null) {
@@ -640,6 +646,7 @@ public class Printer {
         pendingPlacements.put(pos.toImmutable(), pending);
         if (sequence >= 0 && stack.getItem() instanceof BlockItem) {
             BlockChange primary = new BlockChange(desired, sequence, waitTicks, false);
+            primary.directUseOn = directUseOn;
             primary.initialPlacement = client.world.getBlockState(pos).isReplaceable();
             pendingBlockChanges.put(pos.toImmutable(), primary);
             if (desired.getBlock() instanceof BedBlock && desired.get(BedBlock.PART) == BedPart.FOOT) {
@@ -724,14 +731,15 @@ public class Printer {
     static void onPlacementFence(ClientStatusC2SPacket reply) {
         if (reply != placementFence || !tracksPlacementWorld(predictionWorld)) return;
         placementFence = null;
-        // Folia handles REQUEST_STATS on the player's region thread. This request
-        // was sent after the UseOn ACK. Reconcile only cells that actually received
-        // a server state. The statistics reply alone says nothing about a block.
+        // Folia 1.21.4 sends both the clicked block and its face neighbor before a handled
+        // UseOn returns. Its player's subsequent REQUEST_STATS runs on the same entity queue.
+        // A covered attempt with no publication before this reply did not reach that path.
         for (var pos : List.copyOf(pendingBlockChanges.keySet())) {
             BlockChange change = pendingBlockChanges.get(pos);
-            if (!change.companion && change.sequence <= placementFenceSequence && change.published != null) {
-                confirmNativePlacement(pos, change.published);
-            }
+            if (change.fence != reply) continue;
+            pendingBlockChanges.remove(pos);
+            if (change.published != null) confirmNativePlacement(pos, change.published);
+            else pendingPlacements.remove(pos); // Stock settles independently against server inventory.
         }
     }
 
@@ -742,6 +750,8 @@ public class Printer {
         int ticks;
         boolean matched;
         boolean initialPlacement;
+        boolean directUseOn;
+        @Nullable ClientStatusC2SPacket fence;
         @Nullable BlockState published;
 
         BlockChange(@Nullable BlockState predicted, int sequence, int ticks, boolean companion) {
@@ -749,6 +759,10 @@ public class Printer {
             this.sequence = sequence;
             this.ticks = ticks;
             this.companion = companion;
+        }
+
+        boolean needsFence() {
+            return !companion && (sequence <= acknowledgedSequence && published != null || directUseOn && ticks == 0);
         }
     }
 
@@ -843,11 +857,12 @@ public class Printer {
             if (change.ticks > 0) change.ticks--;
             return change.companion && change.ticks == 0 && change.sequence <= acknowledgedSequence;
         });
-        if (placementFence == null && client.getNetworkHandler() != null && pendingBlockChanges.values().stream()
-                .anyMatch(change -> !change.companion && change.sequence <= acknowledgedSequence
-                        && change.published != null)) {
-            placementFenceSequence = acknowledgedSequence;
+        if (placementFence == null && client.getNetworkHandler() != null
+                && pendingBlockChanges.values().stream().anyMatch(BlockChange::needsFence)) {
             placementFence = InventoryFenceOrder.get(client.getNetworkHandler()).expectPlacement();
+            for (BlockChange change : pendingBlockChanges.values()) {
+                if (change.needsFence()) change.fence = placementFence;
+            }
             client.getNetworkHandler().sendPacket(placementFence);
         }
         if (client.player != null) {
