@@ -853,7 +853,7 @@ public final class InteractionRegressionChecks {
         return item;
     }
 
-    private static void checkBucketHit(Fixture fixture, FixtureSchematic schematic, Action item) {
+    private static void checkBucketHit(Fixture fixture, FixtureSchematic schematic, Action item) throws Exception {
         MinecraftClient client = fixture.client;
         FixturePlayer player = fixture.player;
         FixtureWorld world = (FixtureWorld) client.world;
@@ -878,16 +878,36 @@ public final class InteractionRegressionChecks {
         check(client.crosshairTarget == originalCrosshair
                 && player.input.playerInput.equals(PlayerInput.DEFAULT), "Bucket use changed crosshair or input");
         check(Printer.blockPosTimeout.stream().anyMatch(entry -> entry.pos.equals(target)), "Wrong target cooldown");
-        player.inventory.main.set(2, new ItemStack(Items.WATER_BUCKET));
+        ItemStack full = new ItemStack(Items.WATER_BUCKET);
+        check(Printer.pendingSlotCount(2, full) == 1, "Vanilla's predicted exchange lost the dispatched bucket debit");
+        player.inventory.main.set(2, full);
+        Printer.observeHotbarContent(2, full);
         check(!item.send(client, player),
                 "Waterlogged twice while waiting for the authoritative block update");
         check(fixture.network.uses.size() == 1, "Sent another bucket before server confirmation");
-        // Simulate an authoritative rejection so this dry position is eligible for the budget checks below.
+        // A previous inventory snapshot can show a full bucket after the world has already replied.
         Printer.confirmNativePlacement(target, world.getBlockState(target));
+        check(!Printer.inventoryManager.hasReadyHotbarMaterial(full), "World update made a stale full bucket reusable");
+        player.inventory.main.set(3, full.copy());
+        check(Printer.inventoryManager.select(full) && player.inventory.selectedSlot == 3,
+                "An unsettled bucket slot blocked the next full bucket");
+        player.inventory.main.set(3, ItemStack.EMPTY);
+        check(!Printer.inventoryManager.select(full), "Selection fell back to the unsettled bucket");
+        confirmReturnedBucket(fixture, full);
+    }
+
+    private static void confirmReturnedBucket(Fixture fixture, ItemStack full) throws Exception {
+        var manager = Printer.inventoryManager;
+        check(manager.requestStockReadback(2), "Could not request the rejected bucket's slot contents");
+        manager.onInventoryReadbackBarrier(fixture.network);
+        publishInventory(fixture, manager);
+        manager.onInventoryReadbackBarrier(fixture.network);
+        check(manager.select(full) && fixture.player.inventory.selectedSlot == 2,
+                "A confirmed full bucket stayed reserved after rejection");
     }
 
     private static void checkSharedInteractionBudget(Fixture fixture, Action item, Action block,
-                                                    PlacementRateLimiter limiter, BlockPos target, BlockState dry) {
+                                                    PlacementRateLimiter limiter, BlockPos target, BlockState dry) throws Exception {
         MinecraftClient client = fixture.client;
         FixturePlayer player = fixture.player;
         FixtureInteraction interaction = fixture.interaction;
@@ -901,31 +921,40 @@ public final class InteractionRegressionChecks {
         check(!item.send(client, player), "Item use obtained a fresh rolling budget on tick change");
         PrinterConfig.INTERACTION_WINDOW_LIMIT.setIntegerValue(3);
         check(item.send(client, player), "Raising the configured budget did not allow the remaining item use");
+        Printer.confirmNativePlacement(target, dry);
+        Printer.observeHotbarContent(2, player.getMainHandStack());
         check(!block.send(client, player), "Live limit change reset production usage");
         check(interaction.itemUses == 2 && interaction.blockUses == 1, "Wrong number of production interactions");
-        Printer.confirmNativePlacement(target, dry);
         player.inventory.main.set(2, new ItemStack(Items.WATER_BUCKET));
 
         limiter.reset();
         PrinterConfig.NATIVE_BURST.setIntegerValue(1);
         PrinterConfig.INTERACTION_WINDOW_LIMIT.setIntegerValue(9);
         check(item.send(client, player), "First item use under one-per-tick burst denied");
+        Printer.observeHotbarContent(2, player.getMainHandStack());
+        Printer.confirmNativePlacement(target, dry);
         check(!block.send(client, player), "Block interaction ignored item-use burst consumption");
         player.age++;
         check(block.send(client, player), "Next tick did not refresh the shared interaction burst");
-        Printer.confirmNativePlacement(target, dry);
         player.inventory.main.set(2, new ItemStack(Items.WATER_BUCKET));
 
         limiter.reset();
         PrinterConfig.NATIVE_BURST.setIntegerValue(9);
         PrinterConfig.INTERACTION_WINDOW_LIMIT.setIntegerValue(1);
-        interaction.rejectItemUse = true;
+        ItemStack full = player.getMainHandStack();
+        player.cooldowns.set(full, 5);
         int priorUses = interaction.itemUses;
+        int priorPackets = fixture.network.uses.size();
         check(!item.send(client, player), "Rejected item-use result was reported as successful");
         check(interaction.itemUses == priorUses + 1, "Rejected attempt never reached interaction manager");
+        check(fixture.network.uses.size() == priorPackets + 1 && Printer.pendingSlotCount(2, full) == 1,
+                "A dispatched bucket that returned PASS lost its inventory reservation");
+        player.inventory.selectedSlot = 1;
         check(!block.send(client, player), "An attempted item use refunded its network budget after rejection");
         check(player.getYaw() == 90 && player.getPitch() == 0, "Rejected bucket use turned the camera");
-        interaction.rejectItemUse = false;
+        player.cooldowns.remove(player.cooldowns.getGroup(full));
+        Printer.confirmNativePlacement(target, dry);
+        confirmReturnedBucket(fixture, full);
         interaction.throwOnUse = true;
         limiter.reset();
         try {
@@ -962,6 +991,8 @@ public final class InteractionRegressionChecks {
         check(guide.execute(player).getFirst().send(fixture.client, player), "Failed to waterlog scaffolding after selecting a bucket");
         check(fixture.network.uses.size() == packets + 1 && target.equals(world.emptiedAt),
                 "Used the old scaffolding outline and aimed through its hollow center");
+        Printer.observeHotbarContent(2, player.getMainHandStack());
+        Printer.confirmNativePlacement(target, schematic.desired);
     }
 
     private static void checkMovingInteractions(Fixture fixture, FixtureWorld world, FixtureSchematic schematic,
@@ -1042,6 +1073,7 @@ public final class InteractionRegressionChecks {
                     "Moving bucket used a different view from the walking player");
             check(fixture.network.movementPackets == movements, "Moving bucket emitted an extra movement packet");
             Printer.confirmNativePlacement(target, schematic.desired);
+            Printer.observeHotbarContent(player.inventory.selectedSlot, player.getMainHandStack());
             player.setPitch(0);
 
             world.blocks.clear();
@@ -1455,7 +1487,6 @@ public final class InteractionRegressionChecks {
         private int creativeWrites;
         private int itemUses;
         private int blockUses;
-        private boolean rejectItemUse;
         private boolean throwOnUse;
         private FixtureInteraction() { super(null, null); }
         @Override public void clickSlot(int syncId, int slotId, int button, SlotActionType type, PlayerEntity player) {
@@ -1465,7 +1496,7 @@ public final class InteractionRegressionChecks {
         @Override public ActionResult interactItem(PlayerEntity player, Hand hand) {
             itemUses++;
             if (throwOnUse) throw new IllegalStateException("test bucket failure");
-            return rejectItemUse ? ActionResult.FAIL : super.interactItem(player, hand);
+            return super.interactItem(player, hand);
         }
         @Override public ActionResult interactBlock(ClientPlayerEntity player, Hand hand, BlockHitResult hit) {
             blockUses++;

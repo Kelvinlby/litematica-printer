@@ -27,6 +27,7 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
+import net.minecraft.world.GameMode;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -186,21 +187,25 @@ public class WaterLogGuide extends Guide {
     private final class UseWaterBucket extends Action {
         @Override
         public boolean send(MinecraftClient client, ClientPlayerEntity player) {
-            if (client.player != player || client.interactionManager == null || !canWaterlog(client, player)) return false;
+            if (client.player != player || client.interactionManager == null
+                    || client.interactionManager.getCurrentGameMode() == GameMode.SPECTATOR || !canWaterlog(client, player)) return false;
             ItemStack bucket = getRequiredItem(player).stream().findFirst().orElse(ItemStack.EMPTY);
             if (bucket.isEmpty() || !Printer.inventoryManager.select(bucket)
-                    || !player.getMainHandStack().isOf(Items.WATER_BUCKET) || !canWaterlog(client, player)) return false;
+                    || !player.getMainHandStack().isOf(Items.WATER_BUCKET) || !Printer.inventoryManager.canUseSelectedSlot(player)
+                    || !canWaterlog(client, player)) return false;
             // Scaffolding, for example, changes its outline when the previously held item is put away.
             // The player may have moved since planning. Only use the exact ray vanilla is about to send.
             boolean liveLook = useCurrentLook || movingWithoutPlannedTurn(player);
             Aim aim = liveLook ? currentAim(player) : findAim(player);
             if (aim == null || !Printer.tryAcquirePlacementPacket()) return false;
 
+            int slot = player.getInventory().getSelectedSlot();
+            ItemStack beforeUse = player.getMainHandStack().copy();
             ActionResult result = liveLook ? client.interactionManager.interactItem(player, Hand.MAIN_HAND)
                     : useWithStationaryAim(client, player, aim);
+            // Vanilla dispatched a sequenced use even if its local prediction returned PASS.
+            Printer.trackWaterlogging(state.blockPos, targetState, beforeUse, slot);
             if (!result.isAccepted()) return false;
-            // The normal item-use path owns the sequence and inventory prediction. Wait for the block update.
-            Printer.trackPlacement(state.blockPos, targetState, bucket, -1);
             Printer.addTimeout(state.blockPos);
             player.swingHand(Hand.MAIN_HAND);
             return true;

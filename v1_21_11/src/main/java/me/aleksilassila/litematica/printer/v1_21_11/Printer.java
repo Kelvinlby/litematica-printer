@@ -618,6 +618,15 @@ public class Printer {
 
     /** Track an attempt without inserting an unconfirmed block into the world. */
     public static void trackPlacement(BlockPos pos, BlockState desired, ItemStack stack, int sequence) {
+        trackPlacement(pos, desired, stack, sequence, -1);
+    }
+
+    public static void trackWaterlogging(BlockPos pos, BlockState desired, ItemStack beforeUse, int slot) {
+        // Vanilla can already have exchanged this bucket locally when interactItem returns.
+        trackPlacement(pos, desired, beforeUse, -1, slot);
+    }
+
+    private static void trackPlacement(BlockPos pos, BlockState desired, ItemStack stack, int sequence, int bucketSlot) {
         MinecraftClient client = MinecraftClient.getInstance();
         int latency = 0;
         if (client.getNetworkHandler() != null && client.player != null) {
@@ -645,10 +654,10 @@ public class Printer {
                 pendingBlockChanges.put(pos.up(), new BlockChange(null, sequence, waitTicks, true));
             }
         }
-        if (sequence >= 0 && stack.getItem() instanceof net.minecraft.item.BlockItem && client.player != null
+        if ((bucketSlot >= 0 || sequence >= 0 && stack.getItem() instanceof BlockItem) && client.player != null
                 && !client.player.getAbilities().creativeMode) {
-            int slot = client.player.getInventory().getSelectedSlot();
-            ItemStack held = client.player.getInventory().getStack(slot);
+            int slot = bucketSlot >= 0 ? bucketSlot : client.player.getInventory().getSelectedSlot();
+            ItemStack held = bucketSlot >= 0 ? stack : client.player.getInventory().getStack(slot);
             if (ItemStack.areItemsAndComponentsEqual(held, stack)) {
                 SlotStock stock = pendingStock.computeIfAbsent(slot, ignored -> new SlotStock(held));
                 pending.stockSlot = slot;

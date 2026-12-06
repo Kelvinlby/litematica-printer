@@ -14,6 +14,7 @@ import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.network.packet.c2s.play.ClickSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.ClientStatusC2SPacket;
 import net.minecraft.screen.PlayerScreenHandler;
@@ -654,7 +655,8 @@ public class InventoryManager {
     }
 
     private int findReadyHotbarSlot(ClientPlayerEntity player, ItemStack itemStack, boolean requireAvailableCount) {
-        return findHotbarSlot(player, itemStack, true, requireAvailableCount);
+        // A survival bucket becomes a different item. An older inventory snapshot can still show it full.
+        return findHotbarSlot(player, itemStack, true, requireAvailableCount || itemStack.isOf(Items.WATER_BUCKET));
     }
 
     private int findHotbarSlot(ClientPlayerEntity player, ItemStack itemStack, boolean checkReservation,
