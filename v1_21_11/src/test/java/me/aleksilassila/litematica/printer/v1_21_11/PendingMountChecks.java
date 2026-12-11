@@ -35,12 +35,51 @@ final class PendingMountChecks {
             delayedUpdates(f);
             ordinaryPlacementReplies(f);
             silentUseOnReplies(f);
+            leafPlacementCooldown(f);
             waterloggingReplies(f);
             creativeWaterloggingReplies(f);
             companion(f, false);
             companion(f, true);
             pendingRayObstruction(f);
         }
+    }
+
+    private static void leafPlacementCooldown(StateInteractionTestFixture f) throws Exception {
+        f.reset();
+        f.configure(PrinterConfig.WATERLOGGING, true);
+        f.configure(PrinterConfig.BLOCK_TIMEOUT, 10);
+        var dry = Blocks.OAK_LEAVES.getDefaultState();
+        var wet = dry.with(Properties.WATERLOGGED, true);
+        var rejected = TARGET.east();
+        var dryOnly = TARGET.west();
+        int sequence = 0;
+        for (var pos : new BlockPos[]{TARGET, rejected, dryOnly}) {
+            f.schematic.blocks.put(pos, pos.equals(dryOnly) ? dry : wet);
+            Printer.trackNativeUseOn(pos, dry, new ItemStack(Items.OAK_LEAVES), ++sequence, hit(pos, Direction.DOWN));
+            Printer.addTimeout(pos);
+        }
+        f.world.blocks.put(TARGET, dry);
+        Printer.confirmNativePlacement(TARGET, dry);
+        require(Printer.hasPendingPlacement(TARGET), "Dry leaf publication skipped the placement ACK");
+        Printer.acknowledgeBlockActions(sequence);
+        Printer.confirmNativePlacement(rejected, Blocks.AIR.getDefaultState());
+        f.world.blocks.put(dryOnly, dry);
+        Printer.confirmNativePlacement(dryOnly, dry);
+        require(!Printer.hasPendingPlacement(TARGET) && Printer.blockPosTimeout.stream().noneMatch(t -> t.pos.equals(TARGET)),
+                "Confirmed dry leaves missed the next bucket tick while waiting out the placement delay");
+        require(!Printer.hasPendingPlacement(rejected) && Printer.blockPosTimeout.stream().anyMatch(t -> t.pos.equals(rejected)),
+                "Rejected leaf placement lost its retry delay");
+        require(Printer.blockPosTimeout.stream().anyMatch(t -> t.pos.equals(dryOnly)),
+                "A schematic requesting dry leaves lost its placement delay");
+
+        var bucket = new ItemStack(Items.WATER_BUCKET);
+        f.player.inventory.main.set(2, bucket);
+        Printer.trackWaterlogging(TARGET, wet, bucket, 2, ++sequence);
+        Printer.addTimeout(TARGET);
+        Printer.confirmNativePlacement(TARGET, dry);
+        Printer.acknowledgeBlockActions(sequence);
+        require(Printer.hasPendingPlacement(TARGET) && Printer.blockPosTimeout.stream().anyMatch(t -> t.pos.equals(TARGET)),
+                "A stale dry leaf update released the bucket for a duplicate use");
     }
 
     private static void waterloggingReplies(StateInteractionTestFixture f) throws Exception {
@@ -52,9 +91,15 @@ final class PendingMountChecks {
         f.player.inventory.main.set(2, full);
         f.player.inventory.main.set(3, full.copy());
         Printer.trackWaterlogging(TARGET, wet, full, 2, 21);
+        var eye = f.player.getEyePos();
+        var moved = eye.add(0.28, 0, 0);
+        require(!Printer.waitingForBucketProgress(eye) && Printer.waitingForBucketProgress(moved),
+                "A stalled bucket should only hold a new use after the eye moves");
         for (int i = 0; i < 65; i++) f.printer.onGameTick();
         Printer.confirmNativePlacement(TARGET, dry);
+        require(Printer.waitingForBucketProgress(moved), "A timer or a dry state let a moving bucket outrun the server");
         Printer.acknowledgeBlockActions(20);
+        require(!Printer.waitingForBucketProgress(moved), "A new response did not resume independent moving targets");
         require(Printer.hasPendingPlacement(TARGET), "Timeout or a dry publication released the bucket target");
         require(!Printer.hasPendingPlacement(TARGET.east()) && Printer.pendingSlotCount(3, full) == 0,
                 "One bucket blocked another coordinate or full bucket");

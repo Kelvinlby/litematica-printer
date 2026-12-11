@@ -11,6 +11,7 @@ import me.aleksilassila.litematica.printer.v1_21_11.config.PrinterConfig;
 import me.aleksilassila.litematica.printer.v1_21_11.guides.Guide;
 import me.aleksilassila.litematica.printer.v1_21_11.mixin.MixinAccessorClientPlayerEntity;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.LeavesBlock;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.block.Waterloggable;
 import net.minecraft.client.MinecraftClient;
@@ -38,6 +39,8 @@ public class WaterLogGuide extends Guide {
     // Prefer a quarter turn: a cardinal walk stays cardinal. Diagonals also allow forward sprinting.
     private static final int[] WATER_TURNS = {0, 90, -90, 45, -45, 135, -135, 180};
     private static final double[] AIM_HEIGHTS = {0.5, 0.98, 0.02};
+    // Keep two texture pixels clear on each side of a full leaf face while sprinting.
+    private static final double LEAF_INSET = 2.0 / 16.0;
     private final boolean useCurrentLook;
 
     public WaterLogGuide(SchematicBlockState state) {
@@ -68,7 +71,7 @@ public class WaterLogGuide extends Guide {
                 || client.world == null || client.world != state.world || SchematicWorldHandler.getSchematicWorld() != state.schematic
                 || state.schematic.getBlockState(state.blockPos) != targetState
                 || !DataManager.getRenderLayerRange().isPositionWithinRange(state.blockPos)
-                || Printer.hasPendingPlacement(state.blockPos)) return false;
+                || Printer.hasPendingPlacement(state.blockPos) || Printer.waitingForBucketProgress(player.getEyePos())) return false;
         BlockState actual = client.world.getBlockState(state.blockPos);
         if (!needsWater(actual, targetState)
                 || !(actual.getBlock() instanceof Waterloggable block)) return false;
@@ -140,6 +143,11 @@ public class WaterLogGuide extends Guide {
         if (useCurrentLook) {
             Aim current = raycastAim(player, eye, player.getYaw(), player.getPitch(), reach, limit);
             if (current != null || !PrinterConfig.PRINTER_GRIM_ROTATION.getBooleanValue()) return current;
+            // During a jump the leaf can move across the entire ray between planning and item use.
+            // The final check still uses the actual post-travel eyes on both client and server.
+            if (player.isSprinting() && !player.isOnGround() && targetState.getBlock() instanceof LeavesBlock) {
+                eye = eye.add(player.getVelocity());
+            }
             var boxes = state.world.getBlockState(state.blockPos)
                     .getOutlineShape(state.world, state.blockPos, ShapeContext.of(player)).getBoundingBoxes();
             if (player.input.getMovementInput().lengthSquared() == 0.0F) {
@@ -151,6 +159,19 @@ public class WaterLogGuide extends Guide {
                 if (!MovementHandler.canTurnForWater(player, yaw)) continue;
                 for (Box local : boxes) {
                     Box box = local.offset(state.blockPos);
+                    if (player.isSprinting() && targetState.getBlock() instanceof LeavesBlock && eye.y > box.maxY) {
+                        // Near the end of a pass, aiming at centre distance can overshoot after travel.
+                        // Aim inside the leaf face, leaving room for both axes on diagonal runs.
+                        Vec3d start = new Vec3d(eye.x, box.getCenter().y, eye.z);
+                        Vec3d end = start.add(player.getRotationVector(0, yaw).multiply(limit));
+                        Vec3d entry = box.raycast(start, end).orElse(null);
+                        if (entry != null) {
+                            double depth = start.distanceTo(entry) + 0.2;
+                            float pitch = (float) Math.toDegrees(Math.atan2(eye.y - box.maxY, depth));
+                            Aim aim = raycastAim(player, eye, yaw, pitch, reach, limit);
+                            if (aim != null) return aim;
+                        }
+                    }
                     double distance = box.getCenter().subtract(eye).horizontalLength();
                     for (double height : AIM_HEIGHTS) {
                         double y = box.minY + height * box.getLengthY();
@@ -215,7 +236,18 @@ public class WaterLogGuide extends Guide {
                 RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player));
         return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(state.blockPos)
                 && hit.getPos().squaredDistanceTo(eye) <= limit * limit
+                && (!player.isSprinting() || !(targetState.getBlock() instanceof LeavesBlock) || insideLeafFace(hit))
                 && !Printer.hasPendingBlockOnRay(eye, hit.getPos());
+    }
+
+    private static boolean insideLeafFace(BlockHitResult hit) {
+        Vec3d offset = hit.getPos().subtract(hit.getBlockPos().toCenterPos());
+        double edge = 0.5 - LEAF_INSET;
+        return switch (hit.getSide().getAxis()) {
+            case X -> Math.abs(offset.y) <= edge && Math.abs(offset.z) <= edge;
+            case Y -> Math.abs(offset.x) <= edge && Math.abs(offset.z) <= edge;
+            case Z -> Math.abs(offset.x) <= edge && Math.abs(offset.y) <= edge;
+        };
     }
 
     private static Vec3d serverBucketLook(float yaw, float pitch) {

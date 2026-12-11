@@ -830,6 +830,16 @@ public final class InteractionRegressionChecks {
             set(ClientPlayerEntity.class, player, "lastXClient", 0.12575D);
             check(water.canExecute(player) && !water.execute(player).getFirst().send(fixture.client, player),
                     "A sub-threshold movement left the last reported eye looking at stone");
+            player.sprinting = true;
+            player.setYaw(-45);
+            player.setPitch(37.235F);
+            set(Entity.class, player, "pos", new Vec3d(target.getX() - 0.69, target.getY() + 1, target.getZ() - 1.5));
+            check(!water.canExecute(player), "Sprinting bucket accepted a grazing hit on the edge of the leaf");
+            player.setPitch(35);
+            set(Entity.class, player, "pos", new Vec3d(target.getX() - 1.2, target.getY() + 1, target.getZ() - 1.5));
+            check(water.canExecute(player), "A sprinting bucket refused the interior of a clear leaf face");
+            player.sprinting = false;
+            player.setPitch(0);
             set(Entity.class, player, "pos", oldPos);
             set(ClientPlayerEntity.class, player, "lastXClient", oldPos.x);
             player.setYaw(0);
@@ -1506,6 +1516,7 @@ public final class InteractionRegressionChecks {
         private PlayerAbilities abilities;
         private ItemStack offhand;
         private boolean sneaking;
+        private boolean sprinting;
         private int swings;
         private ItemCooldownManager cooldowns;
         private double reach;
@@ -1516,7 +1527,7 @@ public final class InteractionRegressionChecks {
         @Override public boolean isSneaking() { return sneaking; }
         @Override public boolean isAlive() { return true; }
         @Override public boolean isUsingItem() { return false; }
-        @Override public boolean isSprinting() { return false; }
+        @Override public boolean isSprinting() { return sprinting; }
         @Override public boolean isDescending() { return sneaking; }
         @Override public double getBlockInteractionRange() { return reach; }
         @Override public ItemStack getMainHandStack() { return inventory.main.get(inventory.selectedSlot); }

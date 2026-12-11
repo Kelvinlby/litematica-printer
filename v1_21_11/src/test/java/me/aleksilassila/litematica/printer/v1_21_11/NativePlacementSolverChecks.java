@@ -111,6 +111,7 @@ public final class NativePlacementSolverChecks {
             checkSprintTapProtection(fixture);
             checkAirborneAndJumpRotation(fixture);
             checkWaterTurn(fixture);
+            checkSprintingLeaf(fixture);
             checkLegacyCameraAndPacketCache(fixture);
             System.out.println("Native solver checks passed: " + solutions
                     + " complete six-way solutions; " + familySolutions + " additional directional/attachment solutions; "
@@ -893,6 +894,52 @@ public final class NativePlacementSolverChecks {
         } finally {
             MovementHandler.finishWaterTurn(player);
             player.input = original;
+        }
+    }
+
+    private static void checkSprintingLeaf(Fixture fixture) throws Exception {
+        fixture.configure(Blocks.OAK_LEAVES, -90, 0, Motion.SPRINT);
+        var player = fixture.player;
+        Input input = player.input;
+        var keyboard = new KeyboardInput(null);
+        keyboard.playerInput = input.playerInput;
+        set(Input.class, keyboard, "movementVector", input.getMovementInput());
+        player.input = keyboard;
+        try {
+            // Sprint east alongside a one-block-deep trench. The lip hides the nearest floor hit.
+            BlockPos target = new BlockPos(3, 63, 2);
+            var wet = Blocks.OAK_LEAVES.getDefaultState().with(Properties.WATERLOGGED, true);
+            for (int x = 0; x <= 5; x++) {
+                fixture.world.blocks.put(new BlockPos(x, 63, 1), Blocks.STONE.getDefaultState());
+                fixture.world.blocks.put(new BlockPos(x, 62, 2), Blocks.STONE.getDefaultState());
+                fixture.world.blocks.put(new BlockPos(x, 63, 3), Blocks.STONE.getDefaultState());
+            }
+            set(Entity.class, player, "supportingBlockPos", java.util.Optional.empty());
+            fixture.moveTo(new Vec3d(0.3, 64, 0.5));
+            player.setVelocity(new Vec3d(0.15, 0, 0));
+            var stack = player.heldStack;
+            var plan = NativePlacementSolver.solveSprintingLeaf(target, wet, stack, 4.5);
+            check(plan != null && plan.aimedSupport() && plan.hit().getBlockPos().equals(target.south())
+                            && plan.hit().getSide() == Direction.NORTH && !plan.predicted().get(Properties.WATERLOGGED),
+                    "Sprinting leaf did not use the visible back wall for the dry placement");
+            fixture.moveTo(new Vec3d(0.58, 64, 0.5));
+            var moved = NativePlacementSolver.revalidate(target, wet, stack, plan, 4.5);
+            check(moved != null && moved.hit().getPos().x > plan.hit().getPos().x,
+                    "Leaf placement reused the pre-movement hit point");
+            fixture.world.blocks.put(new BlockPos(2, 64, 1), Blocks.STONE.getDefaultState());
+            check(NativePlacementSolver.revalidate(target, wet, stack, plan, 4.5) == null,
+                    "Leaf placement ignored a new obstruction");
+            fixture.world.blocks.remove(new BlockPos(2, 64, 1));
+            fixture.moveTo(new Vec3d(1.6, 64, 0.5));
+            check(NativePlacementSolver.revalidate(target, wet, stack, plan, 4.5) == null,
+                    "A ray into the next cell fell back to an unrelated support");
+            fixture.world.blocks.clear();
+            fixture.world.blocks.put(target.down(), Blocks.HOPPER.getDefaultState());
+            check(!NativePlacementSolver.hasClickableSupport(target),
+                    "An interactive neighbor suppressed unsupported placement");
+        } finally {
+            player.input = input;
+            player.setVelocity(Vec3d.ZERO);
         }
     }
 

@@ -26,6 +26,7 @@ import net.minecraft.block.BedBlock;
 import net.minecraft.block.DoorBlock;
 import net.minecraft.block.FallingBlock;
 import net.minecraft.block.FluidBlock;
+import net.minecraft.block.LeavesBlock;
 import net.minecraft.block.ObserverBlock;
 import net.minecraft.block.PaleMossCarpetBlock;
 import net.minecraft.block.PitcherCropBlock;
@@ -366,7 +367,7 @@ public class Printer {
             if (target.state().getBlock() instanceof ChestBlock) {
                 for (Direction side : Direction.Type.HORIZONTAL) chestNeighbors.add(target.pos().offset(side));
             }
-            if (nativeActions.size() >= PrinterConfig.NATIVE_BURST.getIntegerValue()) break;
+            if (solution.aimedSupport() || nativeActions.size() >= PrinterConfig.NATIVE_BURST.getIntegerValue()) break;
         }
 
         scanCursor = start + (lastExamined >= 0 ? lastExamined + 1 : attempts);
@@ -406,6 +407,13 @@ public class Printer {
         if (!PrinterConfig.PRINTER_GRIM_ROTATION.getBooleanValue()) {
             return allowAir ? NativePlacementSolver.solveAnyRotation(target.pos(), desired, target.stack(), reach) : null;
         }
+        if (moving && player.isSprinting() && desired.getBlock() instanceof LeavesBlock
+                && desired.get(Properties.WATERLOGGED) && PrinterConfig.WATERLOGGING.getBooleanValue()
+                && NativePlacementSolver.hasClickableSupport(target.pos())) {
+            // A live crosshair can only point at one support in this movement tick.
+            if (batch != null) return null;
+            return NativePlacementSolver.solveSprintingLeaf(target.pos(), desired, target.stack(), reach);
+        }
         if (batch != null) {
             return NativePlacementSolver.solveMovingAtRotation(target.pos(), desired, target.stack(), reach, allowAir,
                     player.isSprinting(), batch.yaw(), batch.pitch());
@@ -415,6 +423,10 @@ public class Printer {
     }
 
     private boolean prepareNativeRotation(NativePlacementSolver.Solution solution) {
+        if (solution.aimedSupport()) {
+            MovementHandler.planWaterTurn(player, solution.yaw(), solution.pitch());
+            return true;
+        }
         return solution.anyRotation() || (PrinterConfig.PRINTER_GRIM_ROTATION.getBooleanValue()
                 && MovementHandler.requestRotation(solution.yaw(), solution.pitch()));
     }
@@ -655,6 +667,8 @@ public class Printer {
         if (bucketSlot >= 0) {
             BlockChange bucket = new BlockChange(desired, sequence, waitTicks, false);
             bucket.waterlogging = pending;
+            bucket.bucketEye = client.player.getEyePos();
+            bucket.acknowledgedAtUse = acknowledgedSequence;
             bucket.creativeWaterlogging = client.player != null && client.player.getAbilities().creativeMode;
             pendingBlockChanges.put(pos, bucket);
         } else if (sequence >= 0 && stack.getItem() instanceof BlockItem) {
@@ -691,6 +705,16 @@ public class Printer {
         BlockChange change = pendingBlockChanges.get(pos);
         return pendingPlacements.containsKey(pos)
                 || (change != null && (!change.companion || (!change.matched && change.ticks > 0)));
+    }
+
+    /** With no new server response, a moving client may be several cells ahead of the server.
+     * A fresh cumulative ACK permits another aim, but does not settle the previous bucket. */
+    public static boolean waitingForBucketProgress(Vec3d eye) {
+        for (BlockChange change : pendingBlockChanges.values()) {
+            if (change.bucketEye != null && change.acknowledgedAtUse == acknowledgedSequence
+                    && !change.bucketEye.equals(eye)) return true;
+        }
+        return false;
     }
 
     private static boolean mayChange(BlockPos pos) {
@@ -778,6 +802,8 @@ public class Printer {
         boolean initialPlacement;
         boolean directUseOn;
         @Nullable PendingPlacement waterlogging;
+        @Nullable Vec3d bucketEye;
+        int acknowledgedAtUse;
         boolean creativeWaterlogging;
         boolean creativeUseHandled;
         @Nullable ClientStatusC2SPacket fence;
@@ -876,6 +902,15 @@ public class Printer {
             }
             change.matched = actual.equals(change.predicted)
                     || (change.initialPlacement && NativePlacementSolver.statesMatch(change.predicted, actual));
+            // A confirmed leaf is ready for a different interaction. Waiting out the placement
+            // retry timer can take a sprinting player past the last usable bucket angle.
+            if (change.initialPlacement && change.matched && actual.getBlock() instanceof LeavesBlock
+                    && !actual.get(Properties.WATERLOGGED) && PrinterConfig.WATERLOGGING.getBooleanValue()) {
+                WorldSchematic schematic = SchematicWorldHandler.getSchematicWorld();
+                if (schematic != null && WaterLogGuide.needsWater(actual, schematic.getBlockState(pos))) {
+                    blockPosTimeout.removeIf(entry -> entry.pos.equals(pos));
+                }
+            }
             if (change.sequence <= acknowledgedSequence) pendingBlockChanges.remove(pos);
             else if (!change.companion && !change.matched) return;
         }
