@@ -48,6 +48,7 @@ final class BasicPlacementStageChecks {
             PrinterConfig.RAYCAST.setBooleanValue(false);
             Printer.inactivityCounter = PrinterConfig.PRINTER_MIN_INACTIVE_TIME_AIR_PLACE.getIntegerValue() + 1;
             Schematic schematic = (Schematic) unsafe.allocateInstance(Schematic.class);
+            StateInteractionTestFixture.initializeSchematicEntities(schematic);
             Printer printer = new Printer(client, client.player);
             Method candidate = Printer.class.getDeclaredMethod("isNativePlacementCandidate", SchematicBlockState.class, Set.class);
             candidate.setAccessible(true);

@@ -11,7 +11,10 @@ $ErrorActionPreference = 'Stop'
 $moduleDirectory = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($GradleUserHome)) { $GradleUserHome = Join-Path $env:USERPROFILE '.gradle' }
 if ([string]::IsNullOrWhiteSpace($JavaHome)) { throw 'Set JAVA_HOME or pass -JavaHome with a JDK 21 directory.' }
-if ([string]::IsNullOrWhiteSpace($PrinterJar)) { $PrinterJar = Join-Path $moduleDirectory 'build/libs/litematica-printer-3.4.10-mc1.21.11.jar' }
+if ([string]::IsNullOrWhiteSpace($PrinterJar)) {
+    $versions = Get-Content -Raw -LiteralPath (Join-Path $moduleDirectory 'gradle.properties') | ConvertFrom-StringData
+    $PrinterJar = Join-Path $moduleDirectory "build/libs/litematica-printer-$($versions.mod_version)-mc$($versions.minecraft_version).jar"
+}
 
 function Cached-Jar([string]$Coordinate) {
     $pieces = $Coordinate.Split(':')

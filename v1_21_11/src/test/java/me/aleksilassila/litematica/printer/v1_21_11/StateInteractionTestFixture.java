@@ -1,5 +1,6 @@
 package me.aleksilassila.litematica.printer.v1_21_11;
 
+import fi.dy.masa.litematica.world.SchematicEntityLookup;
 import fi.dy.masa.litematica.world.SchematicWorldHandler;
 import fi.dy.masa.litematica.world.WorldSchematic;
 import fi.dy.masa.malilib.config.options.ConfigBoolean;
@@ -23,6 +24,7 @@ import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityDimensions;
 import net.minecraft.entity.EntityEquipment;
+import net.minecraft.entity.decoration.ItemFrameEntity;
 import net.minecraft.entity.player.ItemCooldownManager;
 import net.minecraft.entity.player.PlayerAbilities;
 import net.minecraft.entity.player.PlayerEntity;
@@ -57,6 +59,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Small live-method fixture: real printer actions, captured network and inventory sinks. */
 final class StateInteractionTestFixture implements AutoCloseable {
@@ -104,6 +107,7 @@ final class StateInteractionTestFixture implements AutoCloseable {
         set(ClientPlayerInteractionManager.class, interaction, "networkHandler", network);
         world = (FixtureWorld) unsafe.allocateInstance(FixtureWorld.class);
         world.blockEntities = new HashMap<>();
+        world.frames = new ArrayList<>();
         world.blocks = new HashMap<>(); world.border = new WorldBorder();
         world.attributes = WorldEnvironmentAttributeAccess.builder().build();
         set(ClientWorld.class, world, "pendingUpdateManager", new PendingUpdateManager());
@@ -121,6 +125,7 @@ final class StateInteractionTestFixture implements AutoCloseable {
         client.player = player; client.world = world; client.interactionManager = interaction;
         schematic = (FixtureSchematic) unsafe.allocateInstance(FixtureSchematic.class);
         schematic.blockEntities = new HashMap<>();
+        schematic.frames = new ArrayList<>();
         schematic.blocks = new HashMap<>();
         set(SchematicWorldHandler.class, SchematicWorldHandler.INSTANCE, "world", schematic);
         previousInventoryClient = (MinecraftClient) field(InventoryManager.class, "mc").get(Printer.inventoryManager);
@@ -147,10 +152,12 @@ final class StateInteractionTestFixture implements AutoCloseable {
     Printer reset() throws Exception {
         world.blocks.clear(); schematic.blocks.clear();
         world.blockEntities.clear(); schematic.blockEntities.clear();
+        world.frames.clear(); schematic.frames.clear(); world.frameSpaceEmpty = true;
         network.packets.clear(); network.inputs.clear(); network.blockPackets.clear();
         network.inputFailure = null;
         network.packetSink = null;
         interaction.swaps = 0; interaction.blockUses = 0; interaction.rejectBlocks = false;
+        interaction.recordBlockPackets = false;
         interaction.swapSink = null;
         fill(ItemStack.EMPTY);
         player.inventory.selectedSlot = 0; player.offhand = new ItemStack(Items.TORCH, 12);
@@ -207,6 +214,15 @@ final class StateInteractionTestFixture implements AutoCloseable {
     static void set(Class<?> owner, Object instance, String name, Object value) throws Exception {
         field(owner, name).set(instance, value);
     }
+    static void initializeSchematicEntities(WorldSchematic schematic) throws Exception {
+        set(WorldSchematic.class, schematic, "entityLookup", new SchematicEntityLookup<Entity>() {});
+    }
+
+    private static <T extends Entity> List<T> nearbyFrames(List<ItemFrameEntity> frames, Class<T> type, Box box,
+                                                         Predicate<? super T> predicate) {
+        return frames.stream().filter(type::isInstance).map(type::cast)
+                .filter(entity -> entity.getBoundingBox().intersects(box)).filter(predicate).toList();
+    }
     @Override public void close() throws Exception {
         printer.actionHandler.clear();
         for (int i = restore.size() - 1; i >= 0; i--) restore.get(i).run();
@@ -221,13 +237,19 @@ final class StateInteractionTestFixture implements AutoCloseable {
     static final class FixtureSchematic extends WorldSchematic {
         Map<BlockPos, BlockState> blocks;
         Map<BlockPos, BlockEntity> blockEntities;
+        List<ItemFrameEntity> frames;
         private FixtureSchematic() { super(null, null, null, null); }
         @Override public BlockEntity getBlockEntity(BlockPos pos) { return blockEntities.get(pos); }
         @Override public BlockState getBlockState(BlockPos pos) { return blocks.getOrDefault(pos, Blocks.AIR.getDefaultState()); }
+        @Override public <T extends Entity> List<T> getEntitiesByClass(Class<T> type, Box box, Predicate<? super T> predicate) {
+            return nearbyFrames(frames, type, box, predicate);
+        }
     }
     static final class FixtureWorld extends ClientWorld {
         Map<BlockPos, BlockState> blocks;
         Map<BlockPos, BlockEntity> blockEntities;
+        List<ItemFrameEntity> frames;
+        boolean frameSpaceEmpty;
         WorldBorder border;
         WorldEnvironmentAttributeAccess attributes;
         private FixtureWorld() { super(null, null, null, null, 0, 0, null, false, 0L, 0); }
@@ -237,11 +259,16 @@ final class StateInteractionTestFixture implements AutoCloseable {
         @Override public boolean isClient() { return true; }
         @Override public WorldBorder getWorldBorder() { return border; }
         @Override public boolean isInBuildLimit(BlockPos pos) { return pos.getY() >= -64 && pos.getY() < 320; }
+        @Override public boolean isChunkLoaded(int chunkX, int chunkZ) { return true; }
         @Override public boolean setBlockState(BlockPos pos, BlockState state, int flags) { blocks.put(pos.toImmutable(), state); return true; }
         @Override public net.minecraft.resource.featuretoggle.FeatureSet getEnabledFeatures() {
             return net.minecraft.resource.featuretoggle.FeatureFlags.VANILLA_FEATURES;
         }
         @Override public boolean doesNotIntersectEntities(Entity except, net.minecraft.util.shape.VoxelShape shape) { return true; }
+        @Override public boolean isSpaceEmpty(Box box) { return frameSpaceEmpty; }
+        @Override public <T extends Entity> List<T> getEntitiesByClass(Class<T> type, Box box, Predicate<? super T> predicate) {
+            return nearbyFrames(frames, type, box, predicate);
+        }
         @Override public WorldEnvironmentAttributeAccess getEnvironmentAttributes() { return attributes; }
     }
     static final class FixturePlayer extends ClientPlayerEntity {
@@ -297,6 +324,7 @@ final class StateInteractionTestFixture implements AutoCloseable {
         int swaps;
         int blockUses;
         boolean rejectBlocks;
+        boolean recordBlockPackets;
         BiConsumer<Integer, Integer> swapSink;
         private FixtureInteraction() { super(null, null); }
         @Override public void clickSlot(int syncId, int slotId, int button, SlotActionType type, PlayerEntity player) {
@@ -308,7 +336,13 @@ final class StateInteractionTestFixture implements AutoCloseable {
             if (swapSink != null) swapSink.accept(slotId, button);
         }
         @Override public ActionResult interactBlock(ClientPlayerEntity player, Hand hand, BlockHitResult hit) {
-            blockUses++; return rejectBlocks ? ActionResult.FAIL : ActionResult.SUCCESS;
+            blockUses++;
+            if (recordBlockPackets) {
+                try (var updates = ((ClientWorld) player.getEntityWorld()).getPendingUpdateManager().incrementSequence()) {
+                    player.networkHandler.sendPacket(new PlayerInteractBlockC2SPacket(hand, hit, updates.getSequence()));
+                }
+            }
+            return rejectBlocks ? ActionResult.FAIL : ActionResult.SUCCESS;
         }
     }
 }

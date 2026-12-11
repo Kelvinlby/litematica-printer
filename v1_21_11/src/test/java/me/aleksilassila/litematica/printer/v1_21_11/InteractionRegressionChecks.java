@@ -728,6 +728,7 @@ public final class InteractionRegressionChecks {
         client.crosshairTarget = new BlockHitResult(crosshairBlock.toCenterPos(), Direction.EAST, crosshairBlock, false);
         fixture.network.uses = new ArrayList<>();
         FixtureSchematic schematic = (FixtureSchematic) fixture.unsafe.allocateInstance(FixtureSchematic.class);
+        StateInteractionTestFixture.initializeSchematicEntities(schematic);
         schematic.target = target;
         schematic.desired = wet;
         Field schematicWorldField = SchematicWorldHandler.class.getDeclaredField("world");

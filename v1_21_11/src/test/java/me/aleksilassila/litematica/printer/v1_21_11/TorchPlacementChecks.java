@@ -58,6 +58,7 @@ final class TorchPlacementChecks {
             PrinterConfig.STRICT_BLOCK_FACE_CHECK.setBooleanValue(false);
             Printer.inactivityCounter = PrinterConfig.PRINTER_MIN_INACTIVE_TIME_AIR_PLACE.getIntegerValue() + 1;
             Schematic schematic = (Schematic) unsafe.allocateInstance(Schematic.class);
+            StateInteractionTestFixture.initializeSchematicEntities(schematic);
             Block[][] families = {{Blocks.TORCH, Blocks.WALL_TORCH},
                     {Blocks.SOUL_TORCH, Blocks.SOUL_WALL_TORCH},
                     {Blocks.REDSTONE_TORCH, Blocks.REDSTONE_WALL_TORCH}};

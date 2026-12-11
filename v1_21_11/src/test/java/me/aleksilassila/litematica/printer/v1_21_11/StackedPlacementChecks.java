@@ -47,6 +47,7 @@ final class StackedPlacementChecks {
             PrinterConfig.STRICT_BLOCK_FACE_CHECK.setBooleanValue(true);
             PrinterConfig.PRINTER_AIRPLACE.setBooleanValue(false);
             Schematic schematic = (Schematic) unsafe.allocateInstance(Schematic.class);
+            StateInteractionTestFixture.initializeSchematicEntities(schematic);
             Printer printer = new Printer(client, client.player);
             Method candidate = Printer.class.getDeclaredMethod("isNativePlacementCandidate", SchematicBlockState.class, Set.class);
             candidate.setAccessible(true);

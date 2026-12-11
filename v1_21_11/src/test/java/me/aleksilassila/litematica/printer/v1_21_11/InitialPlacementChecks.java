@@ -50,6 +50,7 @@ final class InitialPlacementChecks {
             PrinterConfig.RAYCAST.setBooleanValue(false);
             PrinterConfig.STRICT_BLOCK_FACE_CHECK.setBooleanValue(false);
             Schematic schematic = (Schematic) unsafe.allocateInstance(Schematic.class);
+            StateInteractionTestFixture.initializeSchematicEntities(schematic);
             Printer printer = new Printer(client, client.player);
             Method candidate = Printer.class.getDeclaredMethod("isNativePlacementCandidate", SchematicBlockState.class, Set.class);
             candidate.setAccessible(true);

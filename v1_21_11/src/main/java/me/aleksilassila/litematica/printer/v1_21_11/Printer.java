@@ -30,6 +30,7 @@ import net.minecraft.block.LeavesBlock;
 import net.minecraft.block.ObserverBlock;
 import net.minecraft.block.PaleMossCarpetBlock;
 import net.minecraft.block.PitcherCropBlock;
+import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.block.TallPlantBlock;
 import net.minecraft.block.enums.BedPart;
 import net.minecraft.block.enums.DoubleBlockHalf;
@@ -83,6 +84,7 @@ public class Printer {
     private static final Map<BlockPos, BlockChange> pendingBlockChanges = new HashMap<>();
     private static int acknowledgedSequence = -1;
     private static ClientStatusC2SPacket placementFence;
+    private static final FramePrinter frames = new FramePrinter();
     private static final Map<Integer, SlotStock> pendingStock = new HashMap<>();
     private static ClientWorld predictionWorld;
     private static final PlacementRateLimiter placementRate = new PlacementRateLimiter();
@@ -96,6 +98,7 @@ public class Printer {
         pendingBlockChanges.clear();
         acknowledgedSequence = -1;
         placementFence = null;
+        frames.reset();
         resetStock();
         blockPosTimeout.clear();
         placementRate.reset();
@@ -197,6 +200,12 @@ public class Printer {
         }
         if (!placementBudget) return false;
         if (moving && nativeEnabled && !PrinterConfig.PRINTER_NATIVE_MOVING.getBooleanValue()) return false;
+        Action frame = frames.plan(mc, worldSchematic, getEffectivePrintingRange());
+        if (frame != null) {
+            actionHandler.clearLookAction();
+            nativeActions.add(frame);
+            return true;
+        }
         List<Action> batchedActions = new ArrayList<>();
         AirplaceBatchKey batchKey = null;
         int batchedChains = 0;
@@ -333,8 +342,10 @@ public class Printer {
         for (int offset = 0; offset < attempts; offset++) {
             BlockPos pos = candidates.get((start + offset) % candidates.size());
             BlockState target = LogStrippingGuide.placementTarget(player, schematic.getBlockState(pos));
-            ItemStack stack = MaterialCache.getInstance().getRequiredBuildItemForState(
-                    PlacementStages.initialTarget(target), schematic, pos);
+            BlockState initial = PlacementStages.initialTarget(target);
+            ItemStack stack = initial.getBlock() instanceof ShulkerBoxBlock
+                    ? inventoryManager.resolveShulkerPlacementMaterial(initial)
+                    : MaterialCache.getInstance().getRequiredBuildItemForState(initial, schematic, pos);
             if (stack.isEmpty()) continue;
             if (inventoryManager.hasReadyNativeMaterial(stack)) {
                 ready.add(new NativeTarget(pos, target, stack, offset));
@@ -776,6 +787,7 @@ public class Printer {
     static void onPlacementFence(ClientStatusC2SPacket reply) {
         if (reply != placementFence || !tracksPlacementWorld(predictionWorld)) return;
         placementFence = null;
+        frames.onFence(reply);
         // Folia 1.21.4 sends both the clicked block and its face neighbor before a handled
         // UseOn returns. Its player's subsequent REQUEST_STATS runs on the same entity queue.
         // A covered attempt with no publication before this reply did not reach that path.
@@ -823,6 +835,7 @@ public class Printer {
     }
 
     public static int pendingSlotCount(int slot, ItemStack held) {
+        if (frames.reserves(slot)) return Integer.MAX_VALUE;
         SlotStock stock = pendingStock.get(slot);
         if (stock == null) return 0;
         // Until an authority publishes a replacement, a local edit cannot turn an outstanding use into credit.
@@ -835,6 +848,7 @@ public class Printer {
 
     /** Reconcile uses against the inventory stream independently of world block publications. */
     public static void observeHotbarContent(int slot, ItemStack content) {
+        frames.observeHotbarContent(slot, content);
         SlotStock stock = pendingStock.get(slot);
         if (stock == null) return;
         int count = ItemStack.areItemsAndComponentsEqual(stock.item, content) ? content.getCount() : 0;
@@ -941,6 +955,7 @@ public class Printer {
             pendingBlockChanges.clear();
             acknowledgedSequence = -1;
             placementFence = null;
+            frames.reset();
             resetStock();
             blockPosTimeout.clear();
             placementRate.reset();
@@ -959,9 +974,11 @@ public class Printer {
             }
             return change.companion && change.ticks == 0 && change.sequence <= acknowledgedSequence;
         });
+        frames.tick(client.world);
         if (placementFence == null && client.getNetworkHandler() != null
-                && pendingBlockChanges.values().stream().anyMatch(BlockChange::needsFence)) {
+                && (frames.needsFence() || pendingBlockChanges.values().stream().anyMatch(BlockChange::needsFence))) {
             placementFence = InventoryFenceOrder.get(client.getNetworkHandler()).expectPlacement();
+            frames.attachFence(placementFence);
             for (BlockChange change : pendingBlockChanges.values()) {
                 if (change.needsFence()) change.fence = placementFence;
             }

@@ -1,5 +1,6 @@
 package me.aleksilassila.litematica.printer.v1_21_11.guides.placement;
 
+import me.aleksilassila.litematica.printer.v1_21_11.Printer;
 import me.aleksilassila.litematica.printer.v1_21_11.SchematicBlockState;
 import me.aleksilassila.litematica.printer.v1_21_11.TorchPlacement;
 import me.aleksilassila.litematica.printer.v1_21_11.actions.*;
@@ -37,6 +38,21 @@ abstract public class PlacementGuide extends Guide {
 
     public PlacementGuide(SchematicBlockState state) {
         super(state);
+    }
+
+    @Override
+    protected List<ItemStack> getRequiredItem(ClientPlayerEntity player) {
+        if (targetState.getBlock() instanceof ShulkerBoxBlock) {
+            ItemStack stack = Printer.inventoryManager.resolveShulkerPlacementMaterial(targetState);
+            return stack.isEmpty() ? List.of() : List.of(stack);
+        }
+        return super.getRequiredItem(player);
+    }
+
+    @Override
+    public int getSlotWithItem(ClientPlayerEntity player, ItemStack stack) {
+        return targetState.getBlock() instanceof ShulkerBoxBlock
+                ? player.getInventory().getSlotWithStack(stack) : super.getSlotWithItem(player, stack);
     }
 
     protected ItemStack getBlockItem(BlockState state) {
