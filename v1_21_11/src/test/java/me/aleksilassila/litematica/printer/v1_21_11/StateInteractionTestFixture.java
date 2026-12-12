@@ -296,6 +296,7 @@ final class StateInteractionTestFixture implements AutoCloseable {
         @Override public boolean isSprinting() { return false; }
         @Override public boolean isDescending() { return sneaking; }
         @Override public double getBlockInteractionRange() { return reach; }
+        @Override public double getEntityInteractionRange() { return 3.0; }
         @Override public ItemStack getMainHandStack() { return inventory.main.get(inventory.selectedSlot); }
         @Override public ItemStack getStackInHand(Hand hand) { return hand == Hand.MAIN_HAND ? getMainHandStack() : offhand; }
         @Override public ItemCooldownManager getItemCooldownManager() { return cooldowns; }

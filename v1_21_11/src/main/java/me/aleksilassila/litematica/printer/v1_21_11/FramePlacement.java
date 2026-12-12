@@ -33,7 +33,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.Comparator;
 import java.util.List;
 
-/** Finds projected item frames and places their matching items on real block faces. */
+/** Matches projected frames to real faces and checks block and entity reach separately. */
 final class FramePlacement {
     private static final double[] FACE_SAMPLES = {0.5, 0.15, 0.85};
 
@@ -49,9 +49,8 @@ final class FramePlacement {
             return (type == EntityType.GLOW_ITEM_FRAME ? Items.GLOW_ITEM_FRAME : Items.ITEM_FRAME).getDefaultStack();
         }
 
-        boolean matches(ItemFrameEntity frame) {
-            return frame.getType() == type && frame.getAttachedBlockPos().equals(pos)
-                    && frame.getHorizontalFacing() == facing;
+        boolean onFace(ItemFrameEntity frame) {
+            return frame.getAttachedBlockPos().equals(pos) && frame.getHorizontalFacing() == facing;
         }
     }
 
@@ -71,8 +70,50 @@ final class FramePlacement {
     }
 
     static boolean exists(World world, Target target) {
-        return !world.getEntitiesByClass(ItemFrameEntity.class, new Box(target.pos()),
-                frame -> !frame.isRemoved() && target.matches(frame)).isEmpty();
+        return find(world, target) != null;
+    }
+
+    @Nullable
+    static ItemFrameEntity find(World world, Target target) {
+        var frames = world.getEntitiesByClass(ItemFrameEntity.class, new Box(target.pos()),
+                frame -> !frame.isRemoved() && target.onFace(frame));
+        // Overlapping placements can project different contents on the same face.
+        // Identical projections are harmless, but never pick a winner for conflicting ones.
+        ItemFrameEntity match = null;
+        for (ItemFrameEntity frame : frames) {
+            if (frame.getType() != target.type()) return null;
+            if (match != null && (match.getRotation() != frame.getRotation()
+                    || !FrameItems.matches(match.getHeldItemStack(), frame.getHeldItemStack())))
+                return null;
+            match = frame;
+        }
+        return match;
+    }
+
+    static boolean canInteract(ClientWorld world, ClientPlayerEntity player, ItemFrameEntity frame, double reach) {
+        BlockPos pos = frame.getAttachedBlockPos();
+        if (!world.getWorldBorder().contains(pos) || !DataManager.getRenderLayerRange().isPositionWithinRange(pos))
+            return false;
+        Vec3d eye = player.getEyePos();
+        Box box = frame.getBoundingBox();
+        Direction facing = frame.getHorizontalFacing();
+        Vec3d nearest = nearestOnFace(box, facing, eye);
+        double range = Math.min(reach, player.getEntityInteractionRange());
+        if (range <= 0 || eye.squaredDistanceTo(nearest) > range * range
+                || nearest.subtract(eye).dotProduct(Vec3d.of(facing.getVector())) >= 0) return false;
+        if (visible(world, player, eye, nearest)) return true;
+        for (double first : FACE_SAMPLES) {
+            for (double second : FACE_SAMPLES) {
+                Vec3d point = facePoint(box, facing, first, second);
+                if (eye.squaredDistanceTo(point) <= range * range && visible(world, player, eye, point)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean visible(ClientWorld world, ClientPlayerEntity player, Vec3d eye, Vec3d point) {
+        return world.raycast(new RaycastContext(eye, point, RaycastContext.ShapeType.OUTLINE,
+                RaycastContext.FluidHandling.NONE, player)).getType() == HitResult.Type.MISS;
     }
 
     @Nullable
@@ -102,9 +143,7 @@ final class FramePlacement {
             Box face = outline.offset(support);
             // Include the nearest point so grazing the edge of interaction range does not
             // require reaching a fixed sample farther across the face.
-            Vec3d nearest = new Vec3d(insetClamp(eye.x, face.minX, face.maxX),
-                    insetClamp(eye.y, face.minY, face.maxY), insetClamp(eye.z, face.minZ, face.maxZ));
-            BlockHitResult closest = raycastSupport(world, player, eye, onFace(face, facing, nearest),
+            BlockHitResult closest = raycastSupport(world, player, eye, nearestOnFace(face, facing, eye),
                     support, facing, reachSquared);
             if (closest != null) return closest;
             for (double first : FACE_SAMPLES) {
@@ -174,7 +213,9 @@ final class FramePlacement {
         return MathHelper.clamp(value, min + inset, max - inset);
     }
 
-    private static Vec3d onFace(Box box, Direction face, Vec3d point) {
+    private static Vec3d nearestOnFace(Box box, Direction face, Vec3d eye) {
+        Vec3d point = new Vec3d(insetClamp(eye.x, box.minX, box.maxX),
+                insetClamp(eye.y, box.minY, box.maxY), insetClamp(eye.z, box.minZ, box.maxZ));
         return switch (face) {
             case WEST, EAST -> new Vec3d(face == Direction.WEST ? box.minX : box.maxX, point.y, point.z);
             case DOWN, UP -> new Vec3d(point.x, face == Direction.DOWN ? box.minY : box.maxY, point.z);
