@@ -37,7 +37,8 @@ final class MovingPrinterAction extends Action {
             return Printer.inventoryManager.hasMaterial(stack) ? stack : null;
         }
         if (tuningProperty(state.targetState) != null && CycleStateGuide.needsInteraction(state.currentState, state.targetState)) {
-            return new CycleStateGuide(state).canExecute(player) ? ItemStack.EMPTY : null;
+            CycleStateGuide guide = new CycleStateGuide(state);
+            return guide.canExecute(player) ? guide.requiredMaterial(player) : null;
         }
         WaterLogGuide water = WaterLogGuide.whileMoving(state);
         return water.movingMaterial(player);

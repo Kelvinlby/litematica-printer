@@ -12,6 +12,8 @@ import net.minecraft.block.*;
 import net.minecraft.block.enums.DoubleBlockHalf;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.item.BlockItem;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
 import net.minecraft.state.property.Property;
@@ -23,6 +25,7 @@ import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Collections;
 import java.util.List;
@@ -32,22 +35,47 @@ public class CycleStateGuide extends InteractionGuide {
         super(state);
     }
 
+    private static boolean allowsHeldItem(BlockState state) {
+        return state.getBlock() instanceof LeverBlock
+                || state.getBlock() instanceof TrapdoorBlock && !state.isOf(Blocks.IRON_TRAPDOOR);
+    }
+
     @Override
     public boolean canExecute(ClientPlayerEntity player) {
-        // Respect the user's sneak key and offhand. Sneaking may suppress a
-        // normal block interaction when the offhand holds an item.
-        return !player.isSneaking() && playerHasRightItem(player)
-                && needsInteraction(currentState, targetState)
+        return !player.isSneaking() && needsInteraction(currentState, targetState)
+                && (allowsHeldItem(currentState) || playerHasRightItem(player))
                 && !hasPendingInteraction(currentState, state.blockPos)
                 && canInteractWithoutChangingFacing(currentState, player.getYaw(),
                         ((MixinAccessorClientPlayerEntity) player).getLastYaw());
     }
 
     @Override
+    public ItemStack requiredMaterial(ClientPlayerEntity player) {
+        return allowsHeldItem(targetState) ? toggleStack(player) : super.requiredMaterial(player);
+    }
+
+    private static boolean safeForToggle(ItemStack stack) {
+        // The base Item.useOnBlock returns PASS. Subclasses can place or transform a block.
+        return stack.isEmpty() || stack.getItem().getClass() == Item.class;
+    }
+
+    private static ItemStack toggleStack(ClientPlayerEntity player) {
+        ItemStack held = player.getMainHandStack();
+        if (safeForToggle(held) && Printer.inventoryManager.canUseSelectedSlot(player)) return held;
+        if (Printer.inventoryManager.hasReadyHotbarMaterial(ItemStack.EMPTY)) return ItemStack.EMPTY;
+        for (int slot = 0; slot < 9; slot++) {
+            ItemStack stack = player.getInventory().getStack(slot);
+            if (safeForToggle(stack) && Printer.inventoryManager.hasReadyHotbarMaterial(stack)) return stack;
+        }
+        return held;
+    }
+
+    @Override
     public @NotNull List<Action> execute(ClientPlayerEntity player) {
-        if (!(targetState.getBlock() instanceof DaylightDetectorBlock)) return super.execute(player);
-        // Vanilla toggles this block only on the server. Await that update even
-        // while stationary so delayed replies cannot produce a second toggle.
+        if (!allowsHeldItem(targetState) && !(targetState.getBlock() instanceof DaylightDetectorBlock)) {
+            return super.execute(player);
+        }
+        // Revalidate and await server state even when the player stops between scans.
         return List.of(new Action() {
             @Override
             public boolean send(MinecraftClient client, ClientPlayerEntity currentPlayer) {
@@ -82,6 +110,32 @@ public class CycleStateGuide extends InteractionGuide {
                 && Printer.hasPendingPlacement(otherDoorHalf(actual, pos)));
     }
 
+    @Nullable
+    private static BlockHitResult prepareToggle(MinecraftClient client, ClientPlayerEntity player,
+                                                SchematicBlockState state, BlockHitResult hit) {
+        var inventory = Printer.inventoryManager;
+        ItemStack selected = toggleStack(player);
+        if (safeForToggle(selected)) {
+            if (!inventory.selectReadyHotbarMaterial(selected) || !inventory.canUseSelectedSlot(player)) return null;
+            return safeForToggle(player.getMainHandStack()) ? hit : null;
+        }
+        if (!inventory.canUseSelectedSlot(player) || !Printer.readyForHeldToggle(state)) return null;
+        client.interactionManager.syncSelectedSlot();
+        if (!(selected.getItem() instanceof BlockItem)
+                || PrinterConfig.RAYCAST.getBooleanValue() && PrinterConfig.RAYCAST_STRICT_BLOCK_HIT.getBooleanValue()) {
+            return hit;
+        }
+        // If the server replaces the switch with a solid block during transit, a normal UP
+        // hit can place another block above it. Prefer a face backed by occupied space.
+        for (Direction side : Direction.values()) {
+            BlockPos adjacent = hit.getBlockPos().offset(side);
+            if (!state.world.getBlockState(adjacent).isReplaceable() && !Printer.hasPendingPlacement(adjacent)) {
+                return hit.withSide(side);
+            }
+        }
+        return hit;
+    }
+
     /** Send one dial/toggle step and wait for the corresponding server state. */
     public static boolean tune(MinecraftClient client, ClientPlayerEntity player, SchematicBlockState state) {
         BlockPos pos = state.blockPos;
@@ -105,14 +159,26 @@ public class CycleStateGuide extends InteractionGuide {
                     RaycastContext.FluidHandling.NONE, player));
             if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(pos)) return false;
         }
-        if (eye.squaredDistanceTo(hit.getPos()) > reach * reach || !Printer.inventoryManager.select(ItemStack.EMPTY)
-                || !player.getMainHandStack().isEmpty() || !Printer.tryAcquirePlacementPacket()) return false;
+        if (eye.squaredDistanceTo(hit.getPos()) > reach * reach) return false;
+        boolean toggle = allowsHeldItem(actual);
+        if (toggle) {
+            if (actual != state.currentState) return false;
+            hit = prepareToggle(client, player, state, hit);
+            if (hit == null) return false;
+        } else if (!Printer.inventoryManager.select(ItemStack.EMPTY) || !player.getMainHandStack().isEmpty()) {
+            return false;
+        }
+        if (!Printer.tryAcquirePlacementPacket()) return false;
         // Do not locally predict a dial step: a neighbor update already in
         // flight must not cause the next scan to send that step twice.
         BlockHitResult checkedHit = hit;
         BlockState expected = actual.cycle(property);
         client.interactionManager.sendSequencedPacket(client.world, sequence -> {
-            Printer.trackPlacement(pos, expected, ItemStack.EMPTY, sequence);
+            if (toggle) {
+                Printer.trackNativeUseOn(pos, expected, ItemStack.EMPTY, sequence, checkedHit);
+            } else {
+                Printer.trackPlacement(pos, expected, ItemStack.EMPTY, sequence);
+            }
             // A single door use changes both halves. Reserve both until their
             // updates arrive, including when the player stops moving meanwhile.
             if (otherState != null) {
@@ -130,7 +196,7 @@ public class CycleStateGuide extends InteractionGuide {
     @Override
     protected boolean requiresShiftRelease() {
         // canExecute already requires non-sneaking. Do not rewrite or resend
-        // the user's movement input for an empty-hand state interaction.
+        // the user's movement input for a state interaction.
         return false;
     }
 

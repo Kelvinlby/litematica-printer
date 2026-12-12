@@ -84,6 +84,8 @@ public class Printer {
     private static final Map<BlockPos, BlockChange> pendingBlockChanges = new HashMap<>();
     private static int acknowledgedSequence = -1;
     private static ClientStatusC2SPacket placementFence;
+    private static SchematicBlockState heldToggleCheck;
+    private static int heldToggleReadyUntil;
     private static final FramePrinter frames = new FramePrinter();
     private static final Map<Integer, SlotStock> pendingStock = new HashMap<>();
     private static ClientWorld predictionWorld;
@@ -98,6 +100,7 @@ public class Printer {
         pendingBlockChanges.clear();
         acknowledgedSequence = -1;
         placementFence = null;
+        heldToggleCheck = null;
         frames.reset();
         resetStock();
         blockPosTimeout.clear();
@@ -220,6 +223,10 @@ public class Printer {
                 && (PrinterConfig.PRINTER_GRIM_ROTATION.getBooleanValue() || !player.isOnGround()
                 || player.input.playerInput.jump() || mc.options.jumpKey.isPressed());
         int guideStart = positions.isEmpty() ? 0 : Math.floorMod(guideCursor, positions.size());
+        if (heldToggleCheck != null && heldToggleReadyUntil >= player.age) {
+            int checked = positions.indexOf(heldToggleCheck.blockPos);
+            if (checked >= 0) guideStart = checked;
+        }
         findBlock:
         for (int index = 0; index < positions.size(); index++) {
             if (index > 0 && System.nanoTime() >= guideDeadline) break;
@@ -682,7 +689,9 @@ public class Printer {
             bucket.acknowledgedAtUse = acknowledgedSequence;
             bucket.creativeWaterlogging = client.player != null && client.player.getAbilities().creativeMode;
             pendingBlockChanges.put(pos, bucket);
-        } else if (sequence >= 0 && stack.getItem() instanceof BlockItem) {
+        } else if (sequence >= 0 && (stack.getItem() instanceof BlockItem || directUseOn && stack.isEmpty())) {
+            // A direct toggle spends no item, but still needs a server update and ACK.
+            // A timer alone cannot distinguish a dropped use from a delayed successful one.
             BlockChange primary = new BlockChange(desired, sequence, waitTicks, false);
             primary.directUseOn = directUseOn;
             primary.initialPlacement = client.world.getBlockState(pos).isReplaceable();
@@ -784,9 +793,32 @@ public class Printer {
         }
     }
 
+    /** Drain earlier server updates before using a held item on a potentially stale switch. */
+    public static boolean readyForHeldToggle(SchematicBlockState state) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (!tracksPlacementWorld(client.world) || client.getNetworkHandler() == null) return false;
+        if (heldToggleCheck != null && heldToggleReadyUntil >= client.player.age
+                && heldToggleCheck.blockPos.equals(state.blockPos) && heldToggleCheck.schematic == state.schematic
+                && heldToggleCheck.currentState == state.currentState && heldToggleCheck.targetState == state.targetState) {
+            heldToggleCheck = null;
+            return true;
+        }
+        if (placementFence == null) {
+            heldToggleCheck = state;
+            heldToggleReadyUntil = -1;
+            placementFence = InventoryFenceOrder.get(client.getNetworkHandler()).expectPlacement();
+            client.getNetworkHandler().sendPacket(placementFence);
+        }
+        return false;
+    }
+
     static void onPlacementFence(ClientStatusC2SPacket reply) {
         if (reply != placementFence || !tracksPlacementWorld(predictionWorld)) return;
         placementFence = null;
+        if (heldToggleCheck != null && heldToggleReadyUntil < 0) {
+            // Only the next scan may use this reply. The send path rechecks state and input.
+            heldToggleReadyUntil = MinecraftClient.getInstance().player.age + PrinterConfig.TICK_DELAY.getIntegerValue() + 1;
+        }
         frames.onFence(reply);
         // Folia 1.21.4 sends both the clicked block and its face neighbor before a handled
         // UseOn returns. Its player's subsequent REQUEST_STATS runs on the same entity queue.
@@ -955,6 +987,7 @@ public class Printer {
             pendingBlockChanges.clear();
             acknowledgedSequence = -1;
             placementFence = null;
+            heldToggleCheck = null;
             frames.reset();
             resetStock();
             blockPosTimeout.clear();
@@ -996,6 +1029,7 @@ public class Printer {
 
     public void onServerCorrection() {
         nativeActions.clear();
+        heldToggleCheck = null;
         actionHandler.clear();
         MovementHandler.clearRotation();
         correctionCooldown = 5;

@@ -11,6 +11,7 @@ import net.minecraft.block.LeverBlock;
 import net.minecraft.block.enums.DoubleBlockHalf;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.network.packet.c2s.play.ClientStatusC2SPacket;
 import net.minecraft.state.property.BooleanProperty;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.Hand;
@@ -32,6 +33,7 @@ public final class MovingStateRegressionChecks {
             checkIronExcluded(f);
             checkGateRevalidation(f);
             checkUserInputAndInventory(f);
+            checkHeldToggles(f);
             checkDoorHalves(f);
             checkSchedulingPriority(f);
         }
@@ -70,6 +72,7 @@ public final class MovingStateRegressionChecks {
         check(f.network.blockPackets.size() == 1, "Moving rescan toggled before confirmation");
         f.world.blocks.put(StateInteractionTestFixture.TARGET, desired);
         Printer.confirmNativePlacement(StateInteractionTestFixture.TARGET, desired);
+        Printer.acknowledgeBlockActions(packet.getSequence());
         check(!Printer.hasPendingPlacement(StateInteractionTestFixture.TARGET), "Matching state did not confirm toggle");
         if (block instanceof DoorBlock) {
             BlockPos upper = StateInteractionTestFixture.TARGET.up();
@@ -127,11 +130,95 @@ public final class MovingStateRegressionChecks {
         check(!action.send(f.client, f.player), "Queued toggle ignored last declared sneak input");
         f.setLastInput(PlayerInput.DEFAULT);
         f.fill(new ItemStack(Items.STONE));
-        check(!action.send(f.client, f.player), "Full inventory was cleared to manufacture an empty hand");
+        f.world.blocks.put(StateInteractionTestFixture.TARGET, Blocks.STONE.getDefaultState());
+        check(!action.send(f.client, f.player), "Replaced trapdoor received a held-item use");
         check(f.network.blockPackets.isEmpty() && f.network.inputs.isEmpty() && f.player.offhand.isOf(Items.TORCH),
                 "Blocked toggle sent an interaction, changed input or changed offhand");
+        f.target(before, before.with(Properties.OPEN, true));
+        f.player.inventory.main.set(12, new ItemStack(Items.DIAMOND_PICKAXE));
+        f.player.inventory.main.set(13, ItemStack.EMPTY);
+        check(!action.send(f.client, f.player) && f.network.blockPackets.isEmpty(),
+                "Held-item toggle ignored pending server updates");
+        Printer.inventoryManager.onInventoryReadbackBarrier(f.network);
+        check(action.send(f.client, f.player) && f.player.inventory.selectedSlot == 0 && f.inventorySwaps() == 0,
+                "Toggle fetched an empty slot or tool from the backpack");
+
+        f.reset();
+        f.target(before, before.with(Properties.OPEN, true));
+        f.fill(new ItemStack(Items.STONE));
+        f.player.inventory.main.set(1, new ItemStack(Items.WATER_BUCKET));
+        f.player.inventory.main.set(4, new ItemStack(Items.STICK));
+        action = MovingPrinterAction.prepare(f.state(StateInteractionTestFixture.TARGET), f.player, 4.5);
+        check(action != null && action.send(f.client, f.player) && f.player.getMainHandStack().isOf(Items.STICK)
+                        && f.inventorySwaps() == 0, "Quickbar stick was not preferred over a block or bucket");
+
+        f.reset();
+        f.fill(new ItemStack(Items.STONE));
+        before = Blocks.OAK_FENCE_GATE.getDefaultState().with(FenceGateBlock.FACING, Direction.SOUTH);
+        f.target(before, before.with(Properties.OPEN, true));
+        check(MovingPrinterAction.prepare(f.state(StateInteractionTestFixture.TARGET), f.player, 4.5) == null,
+                "Unrelated interaction lost its empty-hand requirement");
         f.player.inventory.main.set(5, ItemStack.EMPTY);
-        check(action.send(f.client, f.player), "Freeing one slot did not restore moving state adjustment");
+        check(MovingPrinterAction.prepare(f.state(StateInteractionTestFixture.TARGET), f.player, 4.5) != null,
+                "Freeing one slot did not restore moving state adjustment");
+    }
+
+    private static void checkHeldToggles(StateInteractionTestFixture f) throws Exception {
+        BlockPos pos = StateInteractionTestFixture.TARGET;
+        for (Block block : new Block[]{Blocks.LEVER, Blocks.OAK_TRAPDOOR, Blocks.WAXED_OXIDIZED_COPPER_TRAPDOOR}) {
+            for (boolean moving : new boolean[]{false, true}) {
+                f.reset();
+                f.setVelocity(moving ? new Vec3d(0.16, 0, 0) : Vec3d.ZERO);
+                f.fill(new ItemStack(Items.STONE, 8));
+                f.player.inventory.main.set(0, new ItemStack(block, 7));
+                f.world.blocks.put(pos.down(), Blocks.STONE.getDefaultState());
+                BlockState before = block.getDefaultState();
+                BlockState desired = before.cycle(block instanceof LeverBlock ? LeverBlock.POWERED : Properties.OPEN);
+                f.target(before, desired);
+                check(schedule(f.printer), "Full inventory prevented scheduling " + block);
+                f.world.blocks.put(pos, desired);
+                f.printer.actionHandler.processCurrentTickActions();
+                f.printer.flushNativePlacements();
+                check(f.network.blockPackets.isEmpty(), "Already corrected target was toggled back");
+
+                f.world.blocks.put(pos, before);
+                check(schedule(f.printer), "Uncorrected target was skipped");
+                f.printer.actionHandler.processCurrentTickActions();
+                f.printer.flushNativePlacements();
+                check(f.network.blockPackets.isEmpty() && f.network.packets.getLast() instanceof ClientStatusC2SPacket,
+                        "Held material was used before draining older updates");
+                Printer.inventoryManager.onInventoryReadbackBarrier(f.network);
+                check(schedule(f.printer), "Checked target was not reconsidered");
+                f.printer.actionHandler.processCurrentTickActions();
+                f.printer.flushNativePlacements();
+                check(f.network.blockPackets.size() == 1 && f.interaction.blockUses == 0,
+                        "Expected one sequenced toggle without prediction for " + block + ", moving=" + moving);
+                var packet = f.network.blockPackets.getFirst();
+                check(packet.getBlockHitResult().getBlockPos().equals(pos) && packet.getHand() == Hand.MAIN_HAND
+                                && packet.getBlockHitResult().getSide() == Direction.DOWN,
+                        "Wrong toggle target or hand");
+                check(f.inventorySwaps() == 0 && f.player.inventory.selectedSlot == 0
+                                && Printer.pendingSlotCount(0, f.player.getMainHandStack()) == 0,
+                        "State interaction reserved or swapped materials");
+                // Cross the old timeout and switch between both dispatch paths before the reply.
+                f.setVelocity(moving ? Vec3d.ZERO : new Vec3d(0.16, 0, 0));
+                if (moving) Printer.acknowledgeBlockActions(packet.getSequence());
+                for (int tick = 0; tick < 65; tick++) {
+                    f.player.age++;
+                    f.printer.onGameTick();
+                    f.printer.actionHandler.processCurrentTickActions();
+                    f.printer.flushNativePlacements();
+                }
+                check(Printer.hasPendingPlacement(pos) && f.network.blockPackets.size() == 1,
+                        "A delayed response caused another click");
+                f.world.blocks.put(pos, desired);
+                Printer.confirmNativePlacement(pos, desired);
+                if (!moving) Printer.acknowledgeBlockActions(packet.getSequence());
+                check(!Printer.hasPendingPlacement(pos), "Confirmed toggle remained pending");
+                // Deliver the recovery probe after the delayed block and ACK, in wire order.
+                Printer.inventoryManager.onInventoryReadbackBarrier(f.network);
+            }
+        }
     }
 
     private static void putUpperHalf(StateInteractionTestFixture f, BlockState before, BlockState desired) {
