@@ -9,7 +9,6 @@ import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.decoration.ItemFrameEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.c2s.play.ClientStatusC2SPacket;
-import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import org.jetbrains.annotations.Nullable;
 
@@ -73,7 +72,7 @@ final class FramePrinter {
             if (step == null || (step.kind != Kind.TURN && !inventory.hasMaterial(step.item))) continue;
             if (step.kind == Kind.HANG) {
                 if (FramePlacement.prepare(client, schematic, target, reach) == null) continue;
-            } else if (!FramePlacement.canInteract(client.world, client.player, step.frame, reach)) continue;
+            } else if (FramePlacement.interactionHit(client.world, client.player, step.frame, reach) == null) continue;
             if (step.kind != Kind.TURN && (!inventory.select(step.item) || !inventory.canUseSelectedSlot(client.player)))
                 continue;
             cursor = index + 1;
@@ -95,11 +94,9 @@ final class FramePrinter {
                         // Even a local rejection can send UseOn. Only the tracked entity confirms success.
                         if (updates.getSequence() == before) return false;
                     } else {
-                        if (!FramePlacement.canInteract(mc.world, player, step.frame, reach)
-                                || !Printer.tryAcquirePlacementPacket()) return false;
-                        // INTERACT has no block sequence. The next click depends on the entity tracker.
-                        if (mc.interactionManager.interactEntity(player, step.frame, Hand.MAIN_HAND).isAccepted())
-                            player.swingHand(Hand.MAIN_HAND);
+                        var hit = FramePlacement.interactionHit(mc.world, player, step.frame, reach);
+                        if (hit == null || !Printer.tryAcquirePlacementPacket()) return false;
+                        FramePlacement.interact(mc, player, hit);
                     }
                     pending.put(target, use);
                     return true;

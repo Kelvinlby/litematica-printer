@@ -188,10 +188,14 @@ final class FramePlacementChecks {
                 projected.setHeldItemStack(Items.ARROW.getDefaultStack());
                 projected.setRotation(2);
                 fixture.schematic.frames.add(projected);
+                // Another frame in the same cell must never receive either half of the click.
+                Direction other = facing.getAxis().isVertical() ? Direction.SOUTH : Direction.UP;
+                fixture.world.frames.add(new ItemFrameEntity(fixture.world, cell, other));
                 fixture.world.frames.add(actual);
                 fixture.player.inventory.main.set(2, new ItemStack(Items.ARROW, 2));
                 var frames = new FramePrinter();
-                sendFrameUse(fixture, frames, 1);
+                if (facing == Direction.UP) fixture.player.setPitch(85.0F); // Aim off-center at the floor frame.
+                sendFrameUse(fixture, frames, actual);
                 check(frames.reserves(2) && actual.getHeldItemStack().isEmpty(),
                         "Insertion did not reserve its item or predicted a local display");
                 // Inventory debit can precede the frame's tracker update. A second click would rotate.
@@ -204,7 +208,7 @@ final class FramePlacementChecks {
                 frames.tick(fixture.world);
                 check(!frames.reserves(2), "Confirmed insertion kept the slot reserved");
                 for (int rotation = 1; rotation <= 2; rotation++) {
-                    sendFrameUse(fixture, frames, rotation + 1);
+                    sendFrameUse(fixture, frames, actual);
                     frames.tick(fixture.world);
                     check(actual.getRotation() == rotation - 1 && frames.plan(fixture.client, fixture.schematic, 4.5) == null,
                             "Rotation advanced before its tracker update");
@@ -216,7 +220,7 @@ final class FramePlacementChecks {
                 projected.setRotation(0);
                 actual.setRotation(7);
                 fixture.fill(ItemStack.EMPTY);
-                sendFrameUse(fixture, frames, 4);
+                sendFrameUse(fixture, frames, actual);
                 actual.setRotation(0);
                 frames.tick(fixture.world);
                 check(frames.plan(fixture.client, fixture.schematic, 4.5) == null,
@@ -277,8 +281,13 @@ final class FramePlacementChecks {
         fixture.schematic.frames.remove(conflict);
         var fill = frames.plan(fixture.client, fixture.schematic, 4.5);
         check(fill != null && fixture.player.inventory.getSelectedSlot() == 1, "Matching map was not selected");
+        fixture.world.blocks.put(cell.up(), Blocks.STONE.getDefaultState());
+        check(!fill.send(fixture.client, fixture.player), "Inserted after the line of sight became blocked");
+        fixture.world.blocks.remove(cell.up());
+        fill = frames.plan(fixture.client, fixture.schematic, 4.5);
         actual.setHeldItemStack(other);
-        check(!fill.send(fixture.client, fixture.player) && frames.plan(fixture.client, fixture.schematic, 4.5) == null,
+        check(fill != null && !fill.send(fixture.client, fixture.player)
+                        && frames.plan(fixture.client, fixture.schematic, 4.5) == null,
                 "Clicked a frame containing another map");
         actual.setHeldItemStack(translated);
         var turn = frames.plan(fixture.client, fixture.schematic, 4.5);
@@ -314,8 +323,8 @@ final class FramePlacementChecks {
         setupPair(fixture, true);
         fixture.fill(Items.BRICKS.getDefaultStack());
         var frames = new FramePrinter();
-        sendFrameUse(fixture, frames, 1);
-        sendFrameUse(fixture, frames, 2);
+        sendFrameUse(fixture, frames, fixture.world.frames.getFirst());
+        sendFrameUse(fixture, frames, fixture.world.frames.getLast());
         fixture.world.frames.getLast().setRotation(1);
         for (int i = 0; i < 20; i++) frames.tick(fixture.world);
         check(frames.needsFence() && frames.plan(fixture.client, fixture.schematic, 4.5) == null,
@@ -326,7 +335,7 @@ final class FramePlacementChecks {
         for (int i = 0; i < 19; i++) frames.tick(fixture.world);
         check(frames.plan(fixture.client, fixture.schematic, 4.5) == null, "Retried a turn before the tracker wait");
         frames.tick(fixture.world);
-        sendFrameUse(fixture, frames, 3);
+        sendFrameUse(fixture, frames, fixture.world.frames.getFirst());
         fixture.world.frames.getFirst().setRotation(1);
         frames.tick(fixture.world);
         check(frames.plan(fixture.client, fixture.schematic, 4.5) == null && fixture.inventorySwaps() == 0,
@@ -337,36 +346,77 @@ final class FramePlacementChecks {
         setupPair(fixture, false);
         fixture.player.inventory.main.set(2, Items.ARROW.getDefaultStack());
         // Exercise the printer's own reservations with the frame update ahead of the inventory packet.
-        fixture.printer.onGameTick();
-        fixture.printer.flushNativePlacements();
+        Runnable print = () -> {
+            fixture.printer.onGameTick();
+            fixture.printer.flushNativePlacements();
+        };
+        checkFrameUse(fixture, fixture.world.frames.getFirst(), print);
         fixture.world.frames.getFirst().setHeldItemStack(Items.ARROW.getDefaultStack());
         fixture.player.age++;
-        fixture.printer.onGameTick();
-        fixture.printer.flushNativePlacements();
-        check(fixture.network.packets.stream().filter(PlayerInteractEntityC2SPacket.class::isInstance).count() == 1
+        print.run();
+        check(fixture.network.packets.stream().filter(PlayerInteractEntityC2SPacket.class::isInstance).count() == 2
                         && Printer.pendingSlotCount(2, fixture.player.inventory.main.get(2)) > 0,
                 "A second frame reused the first frame's last item before the inventory debit");
         fixture.player.inventory.main.set(2, ItemStack.EMPTY);
         Printer.observeHotbarContent(2, ItemStack.EMPTY);
         fixture.player.inventory.main.set(2, Items.ARROW.getDefaultStack());
         fixture.player.age++;
-        fixture.printer.onGameTick();
-        fixture.printer.flushNativePlacements();
-        check(fixture.network.packets.stream().filter(PlayerInteractEntityC2SPacket.class::isInstance).count() == 2,
-                "A late debit blocked the second frame after restocking");
+        checkFrameUse(fixture, fixture.world.frames.getLast(), print);
     }
 
-    private static void sendFrameUse(StateInteractionTestFixture fixture, FramePrinter frames, int total) {
-        var action = frames.plan(fixture.client, fixture.schematic, 4.5);
-        check(action != null && action.send(fixture.client, fixture.player), "Missing frame interaction " + total);
-        var uses = fixture.network.packets.stream().filter(PlayerInteractEntityC2SPacket.class::isInstance)
-                .map(PlayerInteractEntityC2SPacket.class::cast).toList();
-        check(uses.size() == total && fixture.network.blockPackets.isEmpty(), "Unexpected interaction count");
-        uses.getLast().handle(new PlayerInteractEntityC2SPacket.Handler() {
-            @Override public void interact(Hand hand) { check(hand == Hand.MAIN_HAND, "Wrong frame interaction hand"); }
-            @Override public void interactAt(Hand hand, Vec3d pos) { throw new AssertionError("Unexpected interactAt"); }
-            @Override public void attack() { throw new AssertionError("Attacked frame"); }
+    private static void sendFrameUse(StateInteractionTestFixture fixture, FramePrinter frames, ItemFrameEntity actual)
+            throws Exception {
+        checkFrameUse(fixture, actual, () -> {
+            var action = frames.plan(fixture.client, fixture.schematic, 4.5);
+            check(action != null && action.send(fixture.client, fixture.player), "Missing frame interaction");
         });
+    }
+
+    private static void checkFrameUse(StateInteractionTestFixture fixture, ItemFrameEntity actual, Runnable click)
+            throws Exception {
+        int before = fixture.network.packets.size();
+        int swings = fixture.player.swings;
+        fixture.network.packetSink = packet -> {
+            if (packet instanceof PlayerInteractEntityC2SPacket)
+                check(fixture.player.swings == swings, "Swung before finishing the frame interaction");
+        };
+        try {
+            click.run();
+        } finally {
+            fixture.network.packetSink = null;
+        }
+        var sent = fixture.network.packets.subList(before, fixture.network.packets.size());
+        var uses = sent.stream().filter(PlayerInteractEntityC2SPacket.class::isInstance)
+                .map(PlayerInteractEntityC2SPacket.class::cast).toList();
+        check(uses.size() == 2 && sent.indexOf(uses.getLast()) == sent.indexOf(uses.getFirst()) + 1
+                        && fixture.interaction.blockUses == 0 && fixture.player.swings == swings + 1,
+                "Expected consecutive INTERACT_AT and INTERACT followed by one swing, got " + sent);
+        var handler = new PlayerInteractEntityC2SPacket.Handler() {
+            Vec3d hit;
+            @Override public void interactAt(Hand hand, Vec3d pos) {
+                check(hit == null && hand == Hand.MAIN_HAND, "Unexpected frame INTERACT_AT");
+                hit = actual.getEntityPos().add(pos);
+            }
+            @Override public void interact(Hand hand) {
+                check(hit != null && hand == Hand.MAIN_HAND, "Expected main-hand INTERACT after INTERACT_AT");
+            }
+            @Override public void attack() { throw new AssertionError("Attacked frame"); }
+        };
+        var id = StateInteractionTestFixture.field(PlayerInteractEntityC2SPacket.class, "entityId");
+        for (var use : uses) {
+            check(id.getInt(use) == actual.getId(), "Clicked the wrong frame");
+            use.handle(handler);
+        }
+        Vec3d eye = fixture.player.getEyePos();
+        Vec3d hit = handler.hit;
+        var box = actual.getBoundingBox();
+        Vec3d end = hit.add(hit.subtract(eye).normalize().multiply(0.01));
+        check(box.raycast(eye, end).filter(point -> point.squaredDistanceTo(hit) < 1.0e-10).isPresent(),
+                "Relative hit missed the visible frame surface: " + hit + " for " + box);
+        var player = fixture.player;
+        Vec3d look = player.getRotationVector(player.getPitch(), player.getYaw());
+        box.raycast(eye, eye.add(look.multiply(player.getEntityInteractionRange()))).ifPresent(aim ->
+                check(aim.squaredDistanceTo(hit) < 1.0e-10, "Ignored the player's exact frame hit"));
     }
 
     private static void viewFromFace(StateInteractionTestFixture fixture, BlockPos support, Direction facing) throws Exception {

@@ -20,6 +20,7 @@ import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.PlayerInput;
 import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
@@ -90,25 +91,46 @@ final class FramePlacement {
         return match;
     }
 
-    static boolean canInteract(ClientWorld world, ClientPlayerEntity player, ItemFrameEntity frame, double reach) {
+    @Nullable
+    static EntityHitResult interactionHit(ClientWorld world, ClientPlayerEntity player, ItemFrameEntity frame, double reach) {
         BlockPos pos = frame.getAttachedBlockPos();
-        if (!world.getWorldBorder().contains(pos) || !DataManager.getRenderLayerRange().isPositionWithinRange(pos))
-            return false;
+        if (!world.getWorldBorder().contains(pos) || !DataManager.getRenderLayerRange().isPositionWithinRange(pos)
+                || !player.canInteractWithEntity(frame, 0.0)) return null;
         Vec3d eye = player.getEyePos();
         Box box = frame.getBoundingBox();
         Direction facing = frame.getHorizontalFacing();
         Vec3d nearest = nearestOnFace(box, facing, eye);
         double range = Math.min(reach, player.getEntityInteractionRange());
-        if (range <= 0 || eye.squaredDistanceTo(nearest) > range * range
-                || nearest.subtract(eye).dotProduct(Vec3d.of(facing.getVector())) >= 0) return false;
-        if (visible(world, player, eye, nearest)) return true;
+        if (range <= 0 || box.squaredMagnitude(eye) > range * range
+                || nearest.subtract(eye).dotProduct(Vec3d.of(facing.getVector())) >= 0) return null;
+
+        // Prefer the real sightline. Off-axis printing still needs a visible point on this frame.
+        Vec3d look = player.getRotationVector(MovementHandler.sentPitch(player.getPitch()),
+                MovementHandler.sentYaw(player.getYaw()));
+        Vec3d aimed = box.raycast(eye, eye.add(look.multiply(range))).orElse(null);
+        if (aimed != null && eye.squaredDistanceTo(aimed) <= range * range && visible(world, player, eye, aimed))
+            return new EntityHitResult(frame, aimed);
+        if (eye.squaredDistanceTo(nearest) <= range * range && visible(world, player, eye, nearest))
+            return new EntityHitResult(frame, nearest);
         for (double first : FACE_SAMPLES) {
             for (double second : FACE_SAMPLES) {
                 Vec3d point = facePoint(box, facing, first, second);
-                if (eye.squaredDistanceTo(point) <= range * range && visible(world, player, eye, point)) return true;
+                if (eye.squaredDistanceTo(point) <= range * range && visible(world, player, eye, point))
+                    return new EntityHitResult(frame, point);
             }
         }
-        return false;
+        return null;
+    }
+
+    static void interact(MinecraftClient client, ClientPlayerEntity player, EntityHitResult hit) {
+        // Match MinecraftClient.doItemUse. A frame normally passes the location-specific
+        // interaction, so the ordinary interaction completes the same click.
+        Hand hand = Hand.MAIN_HAND;
+        ActionResult result = client.interactionManager.interactEntityAtLocation(player, hit.getEntity(), hit, hand);
+        if (!result.isAccepted()) result = client.interactionManager.interactEntity(player, hit.getEntity(), hand);
+        if (result instanceof ActionResult.Success success && success.swingSource() == ActionResult.SwingSource.CLIENT) {
+            player.swingHand(hand);
+        }
     }
 
     private static boolean visible(ClientWorld world, ClientPlayerEntity player, Vec3d eye, Vec3d point) {
