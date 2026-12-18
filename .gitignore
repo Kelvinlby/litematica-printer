@@ -1,10 +1,11 @@
-# Track only build inputs, native source, tests and CI.
+# Track build inputs, native source, tests, CI and the public README.
 *
 !*/
 !/.gitattributes
 !/.gitignore
 !/.github/workflows/build.yml
 !/LICENSE.md
+!/README.md
 !/build.gradle.kts
 !/gradle.properties
 !/gradlew

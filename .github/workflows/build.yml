@@ -73,7 +73,7 @@ jobs:
           def public_path(relative):
               path = Path(relative)
               if relative in {
-                  ".gitattributes", ".gitignore", "LICENSE.md", "build.gradle.kts",
+                  ".gitattributes", ".gitignore", "LICENSE.md", "README.md", "build.gradle.kts",
                   "gradle.properties", "gradlew", "gradlew.bat", "settings.gradle",
                   "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties",
                   ".github/workflows/build.yml",
