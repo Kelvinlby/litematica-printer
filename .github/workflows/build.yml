@@ -1,10 +1,10 @@
-name: Native 1.21.11 build
+name: Native 26.3 build
 
 on:
   push:
-    branches: ['1.21.11']
+    branches: ['26.3']
   pull_request:
-    branches: ['1.21.11']
+    branches: ['26.3']
   workflow_dispatch:
 
 permissions:
@@ -29,24 +29,17 @@ jobs:
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.13'
       - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6
         with:
           cache-provider: basic
-          cache-read-only: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/1.21.11' }}
+          cache-read-only: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/26.3' }}
       - name: Build and run native regressions
         shell: bash
         run: ./gradlew clean check build --no-daemon --console=plain
-      - name: Check production Mixin loading
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: >-
-          ./v1_21_11/tools/production-mixin-smoke.ps1
-          -LitematicaJar ./v1_21_11/build/native-dependencies/original/litematica-fabric-1.21.11-0.26.16.jar
-          -MalilibJar ./v1_21_11/build/native-dependencies/original/malilib-fabric-1.21.11-0.27.20.jar
       - name: Verify and package release assets
         shell: python
         run: |
@@ -77,17 +70,13 @@ jobs:
                   "gradle.properties", "gradlew", "gradlew.bat", "settings.gradle",
                   "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties",
                   ".github/workflows/build.yml",
-                  "v1_21_11/build.gradle.kts", "v1_21_11/gradle.properties",
-                  "v1_21_11/tools/RemapRealMods.java",
-                  "v1_21_11/tools/ProductionMixinSmoke.java",
-                  "v1_21_11/tools/remap-runtime-dependencies.ps1",
-                  "v1_21_11/tools/production-mixin-smoke.ps1",
+                  "v26_3/build.gradle.kts", "v26_3/gradle.properties",
               }:
                   return True
-              if relative.startswith(("v1_21_11/src/main/java/", "v1_21_11/src/test/java/")):
+              if relative.startswith(("v26_3/src/main/java/", "v26_3/src/test/java/")):
                   return path.suffix == ".java"
-              if relative.startswith("v1_21_11/src/main/resources/"):
-                  return path.suffix in {".json", ".png", ".accesswidener"}
+              if relative.startswith("v26_3/src/main/resources/"):
+                  return path.suffix in {".json", ".png", ".classtweaker"}
               return False
 
 
@@ -103,22 +92,22 @@ jobs:
               if git("status", "--porcelain"):
                   raise SystemExit("Commit the reviewed public files and build from a clean working tree first.")
               properties = {}
-              for line in (ROOT / "v1_21_11/gradle.properties").read_text().splitlines():
+              for line in (ROOT / "v26_3/gradle.properties").read_text().splitlines():
                   if "=" in line and not line.lstrip().startswith("#"):
                       key, value = line.split("=", 1)
                       properties[key.strip()] = value.strip()
               version = properties["mod_version"]
               minecraft = properties["minecraft_version"]
               stem = f"litematica-printer-{version}-mc{minecraft}"
-              build = ROOT / "v1_21_11/build/libs"
+              build = ROOT / "v26_3/build/libs"
               artifacts = [build / f"{stem}.jar", build / f"{stem}-sources.jar"]
               input_files = {
-                  "v1_21_11/build.gradle.kts", "v1_21_11/gradle.properties", "build.gradle.kts",
+                  "v26_3/build.gradle.kts", "v26_3/gradle.properties", "build.gradle.kts",
                   "settings.gradle", "gradle.properties", "gradlew", "gradlew.bat",
                   "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties",
                   "LICENSE.md",
               }
-              for directory in ("v1_21_11/src/main", "v1_21_11/src/test", "v1_21_11/tools"):
+              for directory in ("v26_3/src/main", "v26_3/src/test"):
                   input_files.update(path.relative_to(ROOT).as_posix()
                                      for path in (ROOT / directory).rglob("*")
                                      if path.is_file() and public_path(path.relative_to(ROOT).as_posix()))
@@ -151,7 +140,7 @@ jobs:
                           or metadata["license"] != "AGPL-3.0-only"):
                       raise SystemExit("Built mod metadata does not match the release.")
                   for name in jar.namelist():
-                      if name.endswith(".class") and int.from_bytes(jar.read(name)[6:8], "big") != 65:
+                      if name.endswith(".class") and int.from_bytes(jar.read(name)[6:8], "big") != 69:
                           raise SystemExit(f"Unexpected Java bytecode version: {name}")
 
               source_files = sorted(git("ls-tree", "-r", "-z", "--name-only", "HEAD")
@@ -212,7 +201,7 @@ jobs:
       - name: Archive verified release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: printer-mc1.21.11-${{ runner.os }}
+          name: printer-mc26.3-${{ runner.os }}
           path: dist/*/*
           if-no-files-found: error
           retention-days: 30

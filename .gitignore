@@ -13,15 +13,13 @@
 !/settings.gradle
 !/gradle/wrapper/gradle-wrapper.jar
 !/gradle/wrapper/gradle-wrapper.properties
-!/v1_21_11/build.gradle.kts
-!/v1_21_11/gradle.properties
-!/v1_21_11/src/main/java/**/*.java
-!/v1_21_11/src/test/java/**/*.java
-!/v1_21_11/src/main/resources/**/*.json
-!/v1_21_11/src/main/resources/**/*.png
-!/v1_21_11/src/main/resources/**/*.accesswidener
-!/v1_21_11/tools/*.java
-!/v1_21_11/tools/*.ps1
+!/v26_3/build.gradle.kts
+!/v26_3/gradle.properties
+!/v26_3/src/main/java/**/*.java
+!/v26_3/src/test/java/**/*.java
+!/v26_3/src/main/resources/**/*.json
+!/v26_3/src/main/resources/**/*.png
+!/v26_3/src/main/resources/**/*.classtweaker
 
 # Avoid walking generated directories.
 .gradle/

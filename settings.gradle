@@ -1,8 +1,8 @@
 pluginManagement {
     resolutionStrategy {
         eachPlugin {
-            if (requested.id.id == 'fabric-loom') {
-                useModule('net.fabricmc:fabric-loom:1.14.10')
+            if (requested.id.id == 'net.fabricmc.fabric-loom') {
+                useModule('net.fabricmc:fabric-loom:1.20.2')
             }
         }
     }
@@ -15,4 +15,4 @@ pluginManagement {
         gradlePluginPortal()
     }
 }
-include 'v1_21_11'
+include 'v26_3'

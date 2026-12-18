@@ -2,10 +2,11 @@
 
 This fork builds on [IceTank’s version](https://github.com/IceTank/litematica-printer) of [aleksilassila’s Litematica Printer](https://github.com/aleksilassila/litematica-printer). It is tuned specifically for **2b2t’s current server environment (Minecraft 1.21.4, Folia + Grim)**.
 
-Each build uses the native movement, placement and inventory protocols of its Minecraft client. Both require **Fabric Loader 0.18.2+** and **Java 21+**.
+Each build uses the native movement, placement and inventory protocols of its Minecraft client. The 1.21.11 and 1.21.4 builds require **Fabric Loader 0.18.2+** and **Java 21+**; the 26.3 build requires **Fabric Loader 0.19.5+** and **Java 25+**.
 
 | Minecraft client | Printer 3.4.13 (pre-release) | Litematica | MaLiLib |
 | --- | --- | --- | --- |
+| **26.3** | [Build from source](#build-from-source) | [0.29.2](https://modrinth.com/mod/litematica/version/wY6SgUwn) | [0.30.3](https://modrinth.com/mod/malilib/version/231JjEDd) |
 | **1.21.11** | [Download JAR](https://github.com/zyckk4/litematica-printer/releases/download/v3.4.13-mc1.21.11/litematica-printer-3.4.13-mc1.21.11.jar) | [0.26.16](https://modrinth.com/mod/litematica/version/mengBR9D) | [0.27.20](https://modrinth.com/mod/malilib/version/loabWpyU) |
 | **1.21.4** | [Download JAR](https://github.com/zyckk4/litematica-printer/releases/download/v3.4.13-mc1.21.4/litematica-printer-3.4.13-mc1.21.4.jar) | [0.21.7](https://modrinth.com/mod/litematica/version/Z7jnVo9V) | [0.23.5](https://modrinth.com/mod/malilib/version/ifi4uRpL) |
 
@@ -47,6 +48,18 @@ Keep `printerRotatePlayer`, `printerFreeLook` and `printerNativeGrimAirplace` di
 
 ## Build from source
 
-With JDK 21, run `./gradlew clean check build` from the repository root (`.\gradlew.bat clean check build` on Windows). The installable JAR is in `v1_21_11/build/libs/`.
+With JDK 25, run `./gradlew clean check build` from the repository root (`.\gradlew.bat clean check build` on Windows). Gradle itself must run on JDK 25. The installable JAR is in `v26_3/build/libs/`. The 1.21.11 build is on the `1.21.11` branch.
+
+## Notes on the 26.3 build
+
+Minecraft 26.x is not obfuscated, so this build uses Mojang’s names, the non-remapping Fabric Loom plugin and a class tweaker. Litematica 0.29.2 and MaLiLib 0.30.3 are pinned by hash in `v26_3/build.gradle.kts`. Game changes the port handles:
+
+- **Arm swing:** 26.3 has no client swing packet. The printer swings the hand the way vanilla 26.3 does; with a protocol translator to the 1.21.4 server, the translator decides which swing packet the server receives.
+- **Log stripping:** axes are found by their block-transformer component, and each block is paired with its `stripped_` variant from the block registry.
+- **Item frames:** 26.3 sends one entity interaction that carries the hit location, as vanilla 26.3 does, in place of the separate location and plain interactions of 1.21.11. A protocol translator converts it for the 1.21.4 server.
+- **Speleothems:** pointed dripstone now shares a parent class with other speleothem blocks, which are all handled the same way.
+- **Hook points:** sign text slots, the HUD-owned screen, `Camera.alignWithEntity` and `LocalPlayer.sendChanges`.
+
+The headless regression suite passes on 26.3. The build has not yet been tested in a live game against a 1.21.4 Folia server.
 
 [Releases](https://github.com/zyckk4/litematica-printer/releases) · [Issues](https://github.com/zyckk4/litematica-printer/issues) · [AGPL-3.0-only](LICENSE.md)

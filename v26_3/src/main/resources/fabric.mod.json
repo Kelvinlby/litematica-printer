@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "litematica_printer",
+  "version": "${version}",
+  "name": "Litematica Printer",
+  "description": "A maintained fork of Litematica Printer for Minecraft 26.3",
+  "authors": [
+    "aleksilassila",
+    "IceTank",
+    "zyckk4"
+  ],
+  "contact": {
+    "homepage": "https://github.com/zyckk4/litematica-printer",
+    "sources": "https://github.com/zyckk4/litematica-printer",
+    "issues": "https://github.com/zyckk4/litematica-printer/issues"
+  },
+  "license": "AGPL-3.0-only",
+  "icon": "assets/modid/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "main": [
+      "me.aleksilassila.litematica.printer.v26_3.LitematicaMixinMod"
+    ]
+  },
+  "mixins": [
+    "litematica-printer.mixins.json",
+    "litematica-printer-implementation.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "26.3",
+    "malilib": ">=0.30.3- <0.31.0-",
+    "litematica": ">=0.29.2- <0.30.0-",
+    "java": ">=25"
+  },
+  "accessWidener": "litematica-printer.classtweaker"
+}

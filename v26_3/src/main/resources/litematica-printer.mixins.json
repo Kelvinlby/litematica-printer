@@ -1,0 +1,28 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "me.aleksilassila.litematica.printer.v26_3.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "LitematicaSchematicAccessor"
+  ],
+  "client": [
+    "ButtonListenerMixin",
+    "ConfigsMixin",
+    "GuiConfigsMixin",
+    "InputAccessor",
+    "InputHandlerMixin",
+    "InventoryFenceConnectionMixin",
+    "MixinAccessorClientPlayerEntity",
+    "MixinAccessorKeyBinding",
+    "MixinCamera",
+    "MixinEntity",
+    "MixinClientPlayerEntity",
+    "MixinMouse",
+    "NativePlacementNetworkMixin",
+    "PlayerMoveC2SPacketMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
